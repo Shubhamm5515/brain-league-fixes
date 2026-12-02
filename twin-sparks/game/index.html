@@ -1,0 +1,811 @@
+<!DOCTYPE html><script>(function() {
+  if (window.__atomicRuntimeNetworkGuardInstalled) return;
+  window.__atomicRuntimeNetworkGuardInstalled = true;
+
+  // Older SDK bundles accept any window message. A sibling game can hold a
+  // WindowProxy even though the browser forbids reading its DOM. Filter real
+  // cross-window messages before those SDK listeners run; only this game's
+  // parent may supply host events. Keep self-posted library messages working.
+  // Native WebViews are top-level and inject their own source-less messages.
+  if (window.top !== window && typeof window.addEventListener === 'function') {
+    window.addEventListener('message', function(event) {
+      if (event.source && event.source !== window.parent && event.source !== window) {
+        event.stopImmediatePropagation();
+      }
+    }, true);
+  }
+
+  const allowExternalHosts = false;
+
+  const esmShUnscopedPackages = ["phaser","three","pixi","pixijs","playcanvas","cannon-es","cannon","crashcat"];
+  const esmShScopedPrefixes = ["@babylonjs/"];
+
+  const allowedHostPatterns = [
+    /(^|\.)vercel-storage\.com$/i,
+    /(^|\.)vercel\.storage$/i,
+    /^cdn\.jsdelivr\.net$/i,
+    /^cdn\.babylonjs\.com$/i,
+    /^esm\.sh$/i,
+    /^raw\.githack\.com$/i,
+    /^cdn\.statically\.io$/i,
+    /^cdnjs\.cloudflare\.com$/i,
+    /^fonts\.googleapis\.com$/i,
+    /^fonts\.gstatic\.com$/i,
+  ];
+
+  function isAllowedDictionaryPath(pathname) {
+    return /(?:words?[_-]?alpha|wordlist|dictionary|enable1|word\s*list).*\.txt$/i.test(pathname);
+  }
+
+  function isAllowedJsdelivrPath(pathname) {
+    if (new RegExp("^\\/npm\\/(?:phaser(?:@|\\/|$)|three(?:@|\\/|$)|pixi(?:js)?(?:@|\\/|$)|@babylonjs\\/|playcanvas(?:@|\\/|$)|cannon-es(?:@|\\/|$)|cannon(?:@|\\/|$)|crashcat(?:@|\\/|$))", 'i').test(pathname)) {
+      return true;
+    }
+
+    if (/^\/gh\//i.test(pathname)) {
+      return isAllowedDictionaryPath(pathname);
+    }
+
+    return false;
+  }
+
+  function isAllowedBabylonjsCdnPath(pathname) {
+    if (pathname.includes('..')) return false;
+    return new RegExp("^\\/(?:babylon(?:[-\\d.]+)?(?:\\.(?:max|min|lite))?\\.js|loaders\\/babylonjs\\.loaders(?:\\.min)?\\.js|(?:gui|materialsLibrary|serializers|postProcessLibrary|proceduralTexturesLibrary)\\/[^/?#]+\\.js)$", 'i').test(pathname);
+  }
+
+  function isAllowedEsmShPath(pathname) {
+    if (pathname.includes('..')) return false;
+
+    const scoped = pathname.match(/^\/(@[^/@]+)\/([^/@]+)(?:@([^/?#]+))?(?:\/(.*))?$/);
+    const pkg = scoped
+      ? (scoped[1] + '/' + scoped[2]).toLowerCase()
+      : (pathname.match(/^\/([^/@]+)(?:@([^/?#]+))?(?:\/(.*))?$/) || [])[1]?.trim().toLowerCase();
+
+    if (!pkg) return false;
+    if (esmShUnscopedPackages.indexOf(pkg) !== -1) return true;
+    return esmShScopedPrefixes.some(function(prefix) { return pkg.indexOf(prefix) === 0; });
+  }
+
+  function resolveUrl(target) {
+    try {
+      return new URL(String(target), document.baseURI || window.location.href);
+    } catch (_error) {
+      return null;
+    }
+  }
+
+  function isAllowedTarget(target) {
+    const raw = String(target || '').trim();
+    if (!raw) return true;
+    if (raw.startsWith('data:') || raw.startsWith('blob:')) return true;
+
+    const resolved = resolveUrl(raw);
+    if (!resolved) return false;
+
+
+    // Everything below is the CDN allowlist, which is what a signalling socket
+    // trips. A desktop-only game is past it.
+    if (allowExternalHosts) return true;
+
+    if (resolved.origin === window.location.origin) return true;
+    if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') return false;
+    if (!allowedHostPatterns.some((pattern) => pattern.test(resolved.hostname))) return false;
+
+    if (resolved.hostname === 'cdn.jsdelivr.net') {
+      return isAllowedJsdelivrPath(resolved.pathname);
+    }
+
+    if (resolved.hostname === 'cdn.babylonjs.com') {
+      return isAllowedBabylonjsCdnPath(resolved.pathname);
+    }
+
+    if (resolved.hostname === 'esm.sh') {
+      return isAllowedEsmShPath(resolved.pathname);
+    }
+
+    if (resolved.hostname === 'raw.githack.com' || resolved.hostname === 'cdn.statically.io') {
+      return isAllowedDictionaryPath(resolved.pathname);
+    }
+
+    if (resolved.hostname === 'cdnjs.cloudflare.com') {
+      return /^\/ajax\/libs\//i.test(resolved.pathname);
+    }
+
+    return true;
+  }
+
+  function blockedError(kind, target) {
+    const message = '[AtomicSecurity] Blocked ' + kind + ' request to ' + target;
+    try {
+      console.warn(message);
+    } catch (_error) {}
+    return new Error(message);
+  }
+
+  const originalFetch = window.fetch;
+  if (typeof originalFetch === 'function') {
+    window.fetch = function(input) {
+      const target =
+        typeof input === 'string'
+          ? input
+          : input && typeof input.url === 'string'
+            ? input.url
+            : String(input || '');
+
+      if (!isAllowedTarget(target)) {
+        return Promise.reject(blockedError('fetch', target));
+      }
+
+      return originalFetch.apply(this, arguments);
+    };
+  }
+
+  if (window.XMLHttpRequest && window.XMLHttpRequest.prototype) {
+    const originalOpen = window.XMLHttpRequest.prototype.open;
+    window.XMLHttpRequest.prototype.open = function(method, url) {
+      if (!isAllowedTarget(url)) {
+        throw blockedError('XMLHttpRequest', url);
+      }
+      return originalOpen.apply(this, arguments);
+    };
+  }
+
+  if (navigator && typeof navigator.sendBeacon === 'function') {
+    const originalSendBeacon = navigator.sendBeacon.bind(navigator);
+    navigator.sendBeacon = function(url, data) {
+      if (!isAllowedTarget(url)) {
+        blockedError('sendBeacon', url);
+        return false;
+      }
+      return originalSendBeacon(url, data);
+    };
+  }
+
+  if (window.WebSocket) {
+    const OriginalWebSocket = window.WebSocket;
+    window.WebSocket = function(url, protocols) {
+      if (!isAllowedTarget(url)) {
+        throw blockedError('WebSocket', url);
+      }
+      return protocols === undefined ? new OriginalWebSocket(url) : new OriginalWebSocket(url, protocols);
+    };
+    window.WebSocket.prototype = OriginalWebSocket.prototype;
+    window.WebSocket.CONNECTING = OriginalWebSocket.CONNECTING;
+    window.WebSocket.OPEN = OriginalWebSocket.OPEN;
+    window.WebSocket.CLOSING = OriginalWebSocket.CLOSING;
+    window.WebSocket.CLOSED = OriginalWebSocket.CLOSED;
+  }
+
+  if (window.EventSource) {
+    const OriginalEventSource = window.EventSource;
+    window.EventSource = function(url, config) {
+      if (!isAllowedTarget(url)) {
+        throw blockedError('EventSource', url);
+      }
+      return config === undefined ? new OriginalEventSource(url) : new OriginalEventSource(url, config);
+    };
+    window.EventSource.prototype = OriginalEventSource.prototype;
+  }
+})();</script><script>window.PLAYROOM_SKIN={"name": "Twin Sparks", "aliases": ["Duo", "Endless Runner Game"], "backdrop": true, "material": "panels", "lightUI": false, "pattern": "orbit", "slug": "duo", "palette": ["#102136", "#304f79", "#ea8970", "#67d0d0", "#e7eaf3"]};</script><script>/* Rendering only: decorative materials, painted backdrops, and display titles. */
+(()=>{
+'use strict';const cfg=window.PLAYROOM_SKIN,images={},native={};if(!cfg)return;
+for(const [key,path] of Object.entries({dark:'scene-dark.svg',light:'scene-light.svg',hero:'hero.png'})){const im=new Image();im.src='assets/'+path;images[key]=im}
+const esc=s=>s.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+const aliases=[...new Set(cfg.aliases)].filter(s=>s&&s.length>3&&!/^\d+$/.test(s));
+function rename(value){if(typeof value!=='string'||value.toLowerCase().includes(cfg.name.toLowerCase()))return value;for(const old of aliases){const re=new RegExp(esc(old),'gi');if(re.test(value))return value.replace(re,cfg.name)}const normalized=value.toLowerCase().replace(/[^a-z0-9]/g,'');if(aliases.some(old=>normalized===old.toLowerCase().replace(/[^a-z0-9]/g,'')))return cfg.name;return value}
+function luminance(c){if(typeof c!=='string')return .1;let m=c.match(/^#([0-9a-f]{6})$/i);if(m)return parseInt(m[1].slice(0,2),16)*.00083+parseInt(m[1].slice(2,4),16)*.0028+parseInt(m[1].slice(4),16)*.00028;let rgb=c.match(/rgba?\(([^)]+)\)/);if(rgb){const x=rgb[1].split(',').map(Number);return (x[0]*.2126+x[1]*.7152+x[2]*.0722)/255}return c==='white'?1:0}
+const proto=CanvasRenderingContext2D.prototype;for(const k of ['fillRect','fillText','strokeText','drawImage'])native[k]=proto[k];
+proto.fillRect=function(x,y,w,h){native.fillRect.apply(this,arguments);const canvas=this.canvas;
+ if(['piano-dash-4x','piano-rush-4','pingpong'].includes(cfg.slug)&&canvas.isConnected&&w>8&&h>20&&w<canvas.width*.6&&h<canvas.height*.7){this.save();this.strokeStyle=cfg.palette[3];this.lineWidth=2;this.strokeRect(x+3,y+3,Math.max(1,w-6),Math.max(1,h-6));if(w>35){this.fillStyle=cfg.palette[4];this.globalAlpha=.25;native.fillRect.call(this,x+8,y+8,Math.max(1,w-16),4)}this.restore();}
+
+ if(false&&cfg.backdrop!==false&&canvas.isConnected&&canvas.width>200&&canvas.height>280&&Math.abs(w)>=canvas.width*.94&&Math.abs(h)>=canvas.height*.94&&x<=1&&y<=1&&this.globalAlpha>.98&&!(typeof this.fillStyle==='string'&&/rgba\([^)]*,\s*0\./.test(this.fillStyle))){
+  const im=images[(typeof this.fillStyle!=='string'?cfg.lightUI:luminance(this.fillStyle)>.6)?'light':'dark'];if(im.complete&&im.naturalWidth){this.save();this.globalAlpha=.48;native.drawImage.call(this,im,x,y,w,h);this.restore()}
+ }
+};
+for(const k of ['fillText','strokeText'])proto[k]=function(value,x,y,max){const renamed=rename(value);if(renamed!==value){const old=this.font;const width=this.measureText(renamed).width;const available=max||this.canvas.width*.9;if(width>available)this.font=this.font.replace(/([\d.]+)px/,(m,n)=>(Number(n)*available/width)+'px');const result=max===undefined?native[k].call(this,renamed,x,y):native[k].call(this,renamed,x,y,max);this.font=old;return result}return native[k].apply(this,arguments)};
+let material;const textureCache=new WeakMap();
+window.PlayroomSkin={
+ images,
+ texture(Ctor){if(textureCache.has(Ctor))return textureCache.get(Ctor);const value=new Ctor(this.material());value.needsUpdate=true;textureCache.set(Ctor,value);return value},
+ paint(ctx,x,y,w,h,kind='hero'){const im=images[kind];if(im?.complete&&im.naturalWidth){ctx.save();native.drawImage.call(ctx,im,x,y,w,h);ctx.restore()}},
+ material(){if(material)return material;material=document.createElement('canvas');material.width=128;material.height=128;const c=material.getContext('2d');c.fillStyle='#ffffff';native.fillRect.call(c,0,0,128,128);c.strokeStyle='#d5d5d5';c.lineWidth=2;
+if(cfg.material==='windows'){for(let y=8;y<128;y+=40)for(let x=9;x<128;x+=32){c.fillStyle='#c3c3c3';native.fillRect.call(c,x,y,20,27);c.fillStyle='#efefef';native.fillRect.call(c,x+2,y+2,16,8)}}
+else if(cfg.material==='grain'){for(let y=6;y<128;y+=11){c.beginPath();c.moveTo(0,y);c.bezierCurveTo(35,y-7,65,y+8,128,y);c.stroke()}}
+else if(cfg.material==='ceramic'){for(let y=0;y<128;y+=32)for(let x=0;x<128;x+=32){c.strokeRect(x+2,y+2,28,28);c.fillStyle='#eeeeee';native.fillRect.call(c,x+5,y+5,22,3)}}
+else{c.strokeRect(4,4,120,120);c.strokeRect(12,12,104,104);c.fillStyle='#e2e2e2';native.fillRect.call(c,54,0,20,128)}return material},
+};
+let pending=false;
+function refresh(){pending=false;const walk=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT,{acceptNode(n){return n.parentElement&&!n.parentElement.closest('script,style,code,pre,input,textarea')?NodeFilter.FILTER_ACCEPT:NodeFilter.FILTER_REJECT}});let n;while(n=walk.nextNode()){const next=rename(n.nodeValue);if(next!==n.nodeValue)n.nodeValue=next}}
+function ready(){document.title=cfg.name;refresh();new MutationObserver(()=>{if(!pending){pending=true;requestAnimationFrame(refresh)}}).observe(document.body,{subtree:true,childList:true,characterData:true});}
+if(document.readyState==='loading')addEventListener('DOMContentLoaded',ready,{once:true});else ready();
+})();
+</script>
+
+<html lang="en">
+  <head>
+<script src="../runtime/guest.js" data-game-id="5086-twin-sparks" data-ready="load"></script>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Twin Sparks</title>
+    <script src="vendor/phaser-3.55.2.min.js"></script>
+    
+    
+    <style>
+      body {
+        margin: 0;
+        overflow: hidden; /* Prevent scrolling and selection */
+        user-select: none; /* Ensure text cannot be highlighted */
+        background: #040608;
+      }
+      #game-container {
+        width: 100vw;
+        height: 100vh;
+        display: flex;
+        justify-content: center;
+        align-items: center;
+      }
+      #game-container canvas {
+        object-fit: contain !important;
+      }
+    </style>
+  <style id="playroom-art-style">:root{--playroom-ink:#102136;--playroom-accent:#ea8970;--playroom-gold:#67d0d0}body{background-image:url('assets/scene-dark.svg');background-size:cover;background-position:center}button{border-radius:4px}button:focus-visible{outline:3px solid #67d0d0;outline-offset:3px}#startScreen,#start-screen,#homeScreen,#home-screen,#mainMenu,#menu-screen,#menuScreen{background-image:linear-gradient(#102136aa,#102136dd),url('assets/scene-dark.svg');background-size:cover;background-position:center}</style><script>/* Explicit artwork calls from each game's real draw functions; no interception. */
+(()=>{const images={};for(const name of ["scene.svg"]){const im=new Image();im.src='assets/v4-'+name;images[name.replace(/\.svg$/,'')]=im;}
+const textures=new WeakMap();window.NewArt={images,texture(Ctor,key="material"){let cache=textures.get(Ctor);if(!cache){cache={};textures.set(Ctor,cache)}if(cache[key])return cache[key];const canvas=document.createElement("canvas");canvas.width=canvas.height=256;const c=canvas.getContext("2d");c.fillStyle="#fff";c.fillRect(0,0,256,256);const t=new Ctor(canvas),im=images[key];const draw=()=>{c.drawImage(im,0,0,256,256);t.needsUpdate=true};if(im?.complete&&im.naturalWidth)draw();else im?.addEventListener("load",draw,{once:true});cache[key]=t;return t;},phaser(scene,w,h){const im=images.scene;const draw=()=>{if(!scene.sys||!scene.sys.displayList)return;if(!scene.textures.exists("v4-scene"))scene.textures.addImage("v4-scene",im);scene.add.image(w/2,h/2,"v4-scene").setDisplaySize(w,h).setDepth(-900)};if(im?.complete&&im.naturalWidth)draw();else im?.addEventListener("load",draw,{once:true});},image(c,key,x,y,w,h){const im=images[key];if(im?.complete&&im.naturalWidth)c.drawImage(im,x,y,w,h)},bg(c,w,h){c.save();c.globalAlpha=1;const im=images.scene;if(im?.complete&&im.naturalWidth){const scale=Math.max(w/im.naturalWidth,h/im.naturalHeight),sw=w/scale,sh=h/scale;c.drawImage(im,(im.naturalWidth-sw)/2,(im.naturalHeight-sh)/2,sw,sh,0,0,w,h)}c.restore()}};})();
+</script><style id="atoms-responsive-201-300">
+html,body,#game-container{width:100%;height:100%;overflow:hidden}body{background:url(assets/v4-scene.svg) center/cover no-repeat!important}#game-container canvas{display:block;width:100%!important;height:100%!important;object-fit:contain}
+</style></head>
+  <body>
+    <div id="game-container"></div>
+    <script>
+      // Ensure Atomic SDK events are handled with error handling
+      try {
+        if (window.AtomicGuestSDK && window.AtomicGuestSDK.on) {
+          window.AtomicGuestSDK.on("play_again", () => {
+            // Trigger scene restart by starting the scene again
+            if (game.scene && game.scene.getScene("main")) {
+              game.scene.start("main"); // Start the scene to reset it
+            }
+          });
+
+          window.AtomicGuestSDK.on("toggle_mute", (data) => {
+            // Handle mute/unmute: For simplicity, assume global audio control
+            if (data.isMuted) {
+              // Mute audio (Phaser doesn't have global audio by default, so this is a placeholder)
+              console.log("Audio muted");
+            } else {
+              console.log("Audio unmuted");
+            }
+          });
+        }
+      } catch (e) {
+        console.warn("Failed to setup AtomicGuestSDK listeners:", e.message || e);
+      }
+
+      const resolutionWorld={width:540,height:Math.max(600,540*window.innerHeight/window.innerWidth)};
+      const config = {
+        type: Phaser.AUTO,
+        width: window.innerWidth, transparent: true,
+        height: window.innerHeight,
+        parent: "game-container",
+        scale: {
+          mode: Phaser.Scale.RESIZE,
+          autoCenter: Phaser.Scale.CENTER_BOTH,
+        },
+        scene: {
+          key: "main", // Add key for the scene to enable proper referencing
+          preload: preload,
+          init: init,
+          create: create,
+          update: update,
+        },
+        physics: {
+          default: "matter",
+          matter: {
+            gravity: { y: 0 }, // Disable gravity for orbiting mechanics
+            debug: false,
+          },
+        },
+      };
+
+      const game = new Phaser.Game(config);
+      const radius = 150; // Set radius to 150 pixels for 300px separation (constant, so kept global)
+      const rotationSpeed = 3.0; // radians per second (was 0.05/frame ≈ 3.0/s at 60fps)
+      let gameOverFlag = false;
+      let atomsInstructionsVisible=true;
+window.AtomicGuestSDK.registerProgressProbe(() => ({playing: !!(!atomsInstructionsVisible && game.scene.getScene('main')?.gameOverFlag === false), controlling: false, score: game.scene.getScene('main')?.score ?? 0}));
+      function preload() {
+        // Load the instruction image and particle for trails
+        this.load.image(
+          "instructions",
+          "vendor/instructions.png",
+        );
+        this.load.image(
+          "trail-particle",
+          "assets/asset-01.png",
+        ); // Updated particle image for trails
+        this.load.image(
+          "atomic-coin",
+          "assets/asset-02.png",
+        ); // New coin sprite
+        this.load.image(
+          // New sprite for red circle replacement
+          "redSprite",
+          "assets/asset-03.png",
+        );
+        this.load.image(
+          // New sprite for blue circle replacement
+          "blueSprite",
+          "assets/asset-04.png",
+        );
+      }
+
+      function init() {
+        // Initialize and reset variables here
+        this.score = 0;
+        this.gameOverFlag = false;
+        this.globalAngle = 0;
+      }
+
+      function create() {
+// The decorative art fills the container; the camera scales game objects uniformly.
+        const fitCamera=()=>{
+          const w=this.scale.width,h=this.scale.height;
+          this.cameras.main.setViewport(0,0,w,h);
+          this.cameras.main.setZoom(Math.min(w/resolutionWorld.width,h/resolutionWorld.height));
+          this.cameras.main.centerOn(resolutionWorld.width/2,resolutionWorld.height/2);
+        };
+        fitCamera();this.scale.on('resize',fitCamera);
+        this.events.once('shutdown',()=>this.scale.off('resize',fitCamera));
+        this.pivotX = resolutionWorld.width / 2; // Center horizontally
+        this.pivotY = resolutionWorld.height - 210; // 960 - 210 = 750 (210px above bottom: 150 + diameter 60)
+
+        // Add and handle the instruction image
+        const instructionsImage = this.add
+          .image(resolutionWorld.width / 2, resolutionWorld.height / 2, "instructions")
+          .setOrigin(0.5);
+
+        // Tween to show for 0.5 seconds then fade out over 0.5 seconds
+        this.tweens.timeline({
+          targets: instructionsImage,
+          tweens: [
+            { alpha: 1, duration: 500 }, // Show for 0.5 seconds (already at alpha 1)
+            {
+              alpha: 0,
+              duration: 500,
+              onComplete: () => {
+                instructionsImage.destroy(); atomsInstructionsVisible=false;
+              },
+            }, // Fade out over 0.5 seconds and destroy
+          ],
+        });
+
+        //Draw Circles:
+        // Create and position red sprite with Matter physics and collision category
+        this.redCircle = this.add
+          .image(
+            resolutionWorld.width / 2 + radius * Math.cos(this.globalAngle),
+            resolutionWorld.height - 210 + radius * Math.sin(this.globalAngle),
+            "redSprite",
+          )
+          .setOrigin(0.5); // Set origin to center for proper positioning
+        this.redCircle.setDisplaySize(60, 60); // Scale to match red circle's diameter (60 pixels)
+        this.matter.add.gameObject(this.redCircle, {
+          shape: { type: "circle", radius: 30 * 0.8 }, // Keep the same physics radius (24 pixels)
+          restitution: 0.5,
+          friction: 0.5,
+          collisionFilter: { category: 1 },
+        });
+        this.redPrevPos = { x: this.redCircle.x, y: this.redCircle.y }; // Track previous position
+
+        // Create and position blue sprite with Matter physics and collision category
+        this.blueCircle = this.add
+          .image(
+            resolutionWorld.width / 2 + radius * Math.cos(this.globalAngle + Math.PI),
+            resolutionWorld.height - 210 + radius * Math.sin(this.globalAngle + Math.PI),
+            "blueSprite",
+          )
+          .setOrigin(0.5); // Set origin to center for proper positioning
+        this.blueCircle.setDisplaySize(60, 60); // Scale to match blue circle's diameter (60 pixels)
+        this.matter.add.gameObject(this.blueCircle, {
+          shape: { type: "circle", radius: 30 * 0.8 }, // Keep the same physics radius (24 pixels)
+          restitution: 0.5,
+          friction: 0.5,
+          collisionFilter: { category: 1 },
+        });
+        this.bluePrevPos = { x: this.blueCircle.x, y: this.blueCircle.y }; // Track previous position
+
+        // Draw a thin silver circle centered at the pivot
+        const graphics = this.add.graphics();
+        graphics.setDepth(0); // Set depth to 0 for the grey circle
+        graphics.lineStyle(1, 0xc0c0c0, 1); // Thin line (width: 1), silver color (#b7bfc9)
+        graphics.strokeCircle(this.pivotX, this.pivotY, radius); // Circle with radius equal to the orbit radius
+
+        // Set depth for circles to ensure they are on top
+        this.redCircle.setDepth(1); // Set red sprite depth higher
+        this.blueCircle.setDepth(1); // Set blue sprite depth higher
+
+        // Create particle emitters for trails, spawning from center
+        this.redParticles = this.add.particles("trail-particle");
+        this.redEmitter = this.redParticles.createEmitter({
+          speed: 100,
+          lifespan: 500,
+          scale: { start: 0.04, end: 0 }, // Scaled down as requested
+          alpha: { start: 1, end: 0 },
+          tint: 0xff00e8, //0xff0000, // Red tint
+          follow: this.redCircle,
+          followOffset: { x: 0, y: 0 }, // Spawn from center
+          quantity: 5, // Emit a few particles for trail effect
+          on: true,
+        });
+
+        this.blueParticles = this.add.particles("trail-particle");
+        this.blueEmitter = this.blueParticles.createEmitter({
+          speed: 100,
+          lifespan: 500,
+          scale: { start: 0.04, end: 0 }, // Scaled down as requested
+          alpha: { start: 1, end: 0 },
+          tint: 0xb5ff00, //0x0000ff, // Blue tint
+          follow: this.blueCircle,
+          followOffset: { x: 0, y: 0 }, // Spawn from center
+          quantity: 5,
+          on: true,
+        });
+
+        // Add background parallax dots (stars)
+        this.backgroundParticles = this.add.particles("trail-particle"); // Reuse existing particle image for dots
+        this.backgroundEmitter = this.backgroundParticles.createEmitter({
+          x: { min: 0, max: resolutionWorld.width }, // Random x across screen
+          y: { min: -100, max: resolutionWorld.height }, // Start above screen
+          speedY: { min: 20, max: 70 }, // Varying downward speeds for parallax effect
+          speedX: 0, // No horizontal movement
+          lifespan: 5000, // Long lifespan to fall across screen
+          scale: { start: 0.005, end: 0 }, // Tiny dots
+          quantity: 50, // Emit multiple for background effect
+          frequency: 100, // Emit frequently
+          tint: [0xffffff, 0x808080], // White and grey colors
+          alpha: { start: 0.2, end: 0 }, // Semi-transparent
+          on: true,
+        });
+        this.backgroundParticles.setDepth(-1); // Fixed: Set depth on particles manager, not emitter
+
+        // Create obstacles group
+        this.obstacles = this.add.group(); // Note: Group is not physics-specific, add physics in spawn
+
+        // Create coins group
+        this.coins = this.add.group();
+
+        // Score text
+        this.scoreText = this.add.text(20, 80, "Score: " + this.score, { fontSize: "32px", fill: "#ffffff" });
+
+        // Set up collision detection with Matter
+        this.matter.world.on("collisionstart", (event) => {
+          event.pairs.forEach((pair) => {
+            const bodyA = pair.bodyA.gameObject;
+            const bodyB = pair.bodyB.gameObject;
+            if (
+              (bodyA === this.redCircle || bodyA === this.blueCircle) &&
+              this.obstacles.getChildren().includes(bodyB)
+            ) {
+              hitObstacle(this, bodyA, bodyB);
+            } else if (
+              (bodyB === this.redCircle || bodyB === this.blueCircle) &&
+              this.obstacles.getChildren().includes(bodyA)
+            ) {
+              hitObstacle(this, bodyB, bodyA);
+            } else if (
+              (bodyA === this.redCircle || bodyA === this.blueCircle) &&
+              this.coins.getChildren().includes(bodyB)
+            ) {
+              collectCoin(this, bodyB);
+            } else if (
+              (bodyB === this.redCircle || bodyB === this.blueCircle) &&
+              this.coins.getChildren().includes(bodyA)
+            ) {
+              collectCoin(this, bodyA);
+            }
+          });
+        });
+
+        // Set up keyboard inputs
+        this.cursors = this.input.keyboard.createCursorKeys();
+        this.keyA = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.A);
+        this.keyD = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.D);
+
+        //allows keyboard to function when game starts.
+        this.input.keyboard.enabled = true;
+        this.input.keyboard.target = this.game.canvas;
+        this.game.canvas.setAttribute("tabindex", "0");
+        this.game.canvas.focus();
+
+        // Set up timed obstacle spawning
+        this.time.addEvent({
+          delay: Phaser.Math.Between(1000, 3000), // Initial delay between 1-3 seconds
+          callback: spawnObstacle,
+          callbackScope: this,
+        });
+
+        // Call Atomic ready when game is set up
+        try {
+          if (
+            window.AtomicGuestSDK &&
+            window.AtomicGuestSDK.singlePlayer &&
+            window.AtomicGuestSDK.singlePlayer.actions &&
+            window.AtomicGuestSDK.singlePlayer.actions.ready
+          ) {
+            window.AtomicGuestSDK.singlePlayer.actions.ready();
+          }
+        } catch (e) {
+          console.warn("Failed to call AtomicGuestSDK.ready:", e.message || e);
+        }
+      }
+
+      function update(time, delta) {
+        if (!this.gameOverFlag) {
+          const dt = delta / 1000; // seconds since last frame
+          // Handle keyboard input for rotation
+          if (this.cursors.left.isDown || this.keyA.isDown) {
+            this.globalAngle -= rotationSpeed * dt;
+            try {
+              if (
+                window.AtomicGuestSDK &&
+                window.AtomicGuestSDK.singlePlayer &&
+                window.AtomicGuestSDK.singlePlayer.actions &&
+                window.AtomicGuestSDK.singlePlayer.actions.hapticFeedback
+              ) {
+                window.AtomicGuestSDK.singlePlayer.actions.hapticFeedback();
+              }
+            } catch (e) {
+              console.warn("Failed to trigger haptic feedback:", e.message || e);
+            }
+            updateCirclePositions.call(this);
+          }
+          if (this.cursors.right.isDown || this.keyD.isDown) {
+            this.globalAngle += rotationSpeed * dt;
+            try {
+              if (
+                window.AtomicGuestSDK &&
+                window.AtomicGuestSDK.singlePlayer &&
+                window.AtomicGuestSDK.singlePlayer.actions &&
+                window.AtomicGuestSDK.singlePlayer.actions.hapticFeedback
+              ) {
+                window.AtomicGuestSDK.singlePlayer.actions.hapticFeedback();
+              }
+            } catch (e) {
+              console.warn("Failed to trigger haptic feedback:", e.message || e);
+            }
+            updateCirclePositions.call(this);
+          }
+
+          // Handle touch input for orbiting
+          if (this.input.activePointer.isDown) {
+            const pointerX = this.cameras.main.getWorldPoint(this.input.activePointer.x,this.input.activePointer.y).x;
+            if (pointerX > resolutionWorld.width / 2) {
+              // Right side: Clockwise rotation
+              this.globalAngle += rotationSpeed * dt;
+              try {
+                if (
+                  window.AtomicGuestSDK &&
+                  window.AtomicGuestSDK.singlePlayer &&
+                  window.AtomicGuestSDK.singlePlayer.actions &&
+                  window.AtomicGuestSDK.singlePlayer.actions.hapticFeedback
+                ) {
+                  window.AtomicGuestSDK.singlePlayer.actions.hapticFeedback();
+                }
+              } catch (e) {
+                console.warn("Failed to trigger haptic feedback:", e.message || e);
+              }
+              updateCirclePositions.call(this);
+            } else {
+              // Left side: Counterclockwise rotation
+              this.globalAngle -= rotationSpeed * dt;
+              try {
+                if (
+                  window.AtomicGuestSDK &&
+                  window.AtomicGuestSDK.singlePlayer &&
+                  window.AtomicGuestSDK.singlePlayer.actions &&
+                  window.AtomicGuestSDK.singlePlayer.actions.hapticFeedback
+                ) {
+                  window.AtomicGuestSDK.singlePlayer.actions.hapticFeedback();
+                }
+              } catch (e) {
+                console.warn("Failed to trigger haptic feedback:", e.message || e);
+              }
+              updateCirclePositions.call(this);
+            }
+          }
+
+          // Update emitter angles based on movement
+          if (this.redCircle) {
+            let dx = this.redCircle.x - this.redPrevPos.x;
+            let dy = this.redCircle.y - this.redPrevPos.y;
+            if (dx !== 0 || dy !== 0) {
+              // Moving
+              let angleRad = Math.atan2(dy, dx);
+              let angleDeg = Phaser.Math.RadToDeg(angleRad);
+              this.redEmitter.setAngle(angleDeg + 180); // Opposite direction
+            } else {
+              // Not moving
+              this.redEmitter.setAngle(90); // Point downward
+            }
+            if(dx!==0||dy!==0)window.AtomicGuestSDK.progressAction();
+            this.redPrevPos.x = this.redCircle.x;
+            this.redPrevPos.y = this.redCircle.y;
+          }
+
+          if (this.blueCircle) {
+            let dx = this.blueCircle.x - this.bluePrevPos.x;
+            let dy = this.blueCircle.y - this.bluePrevPos.y;
+            if (dx !== 0 || dy !== 0) {
+              // Moving
+              let angleRad = Math.atan2(dy, dx);
+              let angleDeg = Phaser.Math.RadToDeg(angleRad);
+              this.blueEmitter.setAngle(angleDeg + 180); // Opposite direction
+            } else {
+              // Not moving
+              this.blueEmitter.setAngle(90); // Point downward
+            }
+            this.bluePrevPos.x = this.blueCircle.x;
+            this.bluePrevPos.y = this.blueCircle.y;
+          }
+
+          // Update rotating obstacles with null check
+          if (this.obstacles && this.obstacles.children) {
+            this.obstacles.children.each(function (obstacle) {
+              if (obstacle.isRotating) {
+                obstacle.angle += obstacle.rotationSpeed * dt;
+              }
+            });
+          }
+
+          // Update score with null check — 60 points per second regardless of frame rate
+          if (this.scoreText) {
+            this.score += 60 * dt;
+            this.scoreText.setText("Score: " + Math.floor(this.score));
+          }
+        }
+      }
+
+      function spawnObstacle() {
+        if (this.gameOverFlag) return; // Stop spawning if game is over
+
+        const isVertical = Phaser.Math.Between(0, 1) < 0.4;
+        let obstacleWidth, obstacleHeight;
+        if (isVertical) {
+          obstacleWidth = 20; // Narrow for vertical
+          obstacleHeight = Phaser.Math.Between(50, 190); // Taller height
+        } else {
+          const widths = [70, 100, 120, 150, 175, 190]; // Updated widths array
+          obstacleWidth = Phaser.Math.RND.pick(widths); // Random width for horizontal
+          obstacleHeight = 20; // Short height
+        }
+        // Gap check: wide horizontal bars must leave ≥80px clear on one side of orbit center (X=270)
+        let xPosition = Phaser.Math.Between(0, 540 - obstacleWidth);
+        if (!isVertical && obstacleWidth >= 150) {
+          // Force to left or right so at least one spark position is safe
+          if (Phaser.Math.Between(0, 1)) {
+            xPosition = Phaser.Math.Between(0, 270 - obstacleWidth - 40); // left of center
+          } else {
+            xPosition = Phaser.Math.Between(310, 540 - obstacleWidth); // right of center
+          }
+          xPosition = Phaser.Math.Clamp(xPosition, 0, 540 - obstacleWidth);
+        }
+        let obstacle = this.add.rectangle(xPosition, 0, obstacleWidth, obstacleHeight, 0xffffff);
+        this.matter.add.gameObject(obstacle, {
+          shape: "rectangle",
+          isStatic: false,
+          restitution: 0,
+          friction: 0,
+          frictionAir: 0,
+          frictionStatic: 0,
+          collisionFilter: { category: 2 },
+        });
+        this.obstacles.add(obstacle);
+        const currentTime = this.time.now;
+        const speed = 7 + Math.min(currentTime / 30000, 1) * 5; // 7→12 over 30s
+        obstacle.setVelocityY(speed);
+        obstacle.setAngularVelocity(0);
+
+        if (Phaser.Math.Between(0, 9) < 3) {
+          obstacle.isRotating = true;
+          obstacle.rotationSpeed = 120;
+        }
+
+        let delay;
+        if (currentTime < 10000) {
+          delay = Phaser.Math.Between(1500, 3000);
+        } else if (currentTime < 30000) {
+          delay = Phaser.Math.Between(1000, 2000);
+        } else if (currentTime < 60000) {
+          delay = Phaser.Math.Between(700, 1500);
+        } else if (currentTime < 120000) {
+          delay = Phaser.Math.Between(500, 1200);
+        } else {
+          delay = Phaser.Math.Between(400, 1000);
+        }
+
+        // Occasionally spawn a coin after spawning an obstacle
+        if (Phaser.Math.Between(0, 9) < 2) {
+          // 20% chance
+          spawnCoin.call(this);
+        }
+
+        // Schedule the next spawn with the calculated delay
+        this.time.addEvent({
+          delay: delay,
+          callback: spawnObstacle,
+          callbackScope: this,
+        });
+      }
+
+      function spawnCoin() {
+        const coinX = Phaser.Math.Between(220, 320); // Centered spawn for collectability
+        const coin = this.add.image(coinX, 0, "atomic-coin").setOrigin(0.5).setScale(0.05); // Set scale to 0.05 as requested
+        this.matter.add.gameObject(coin, {
+          shape: { type: "circle", radius: coin.displayWidth / 2 }, // Set radius based on scaled display width
+          isStatic: false,
+          friction: 0,
+          frictionAir: 0,
+          frictionStatic: 0,
+          collisionFilter: { category: 4, mask: 1 },
+          isSensor: true,
+        }); // Physics collider now matches the scaled size
+        coin.setVelocityY(5); // Slower fall speed
+        this.coins.add(coin);
+      }
+
+      function updateCirclePositions() {
+        // Update red sprite position
+        this.redCircle.setPosition(
+          this.pivotX + radius * Math.cos(this.globalAngle),
+          this.pivotY + radius * Math.sin(this.globalAngle),
+        );
+
+        // Update blue sprite position (offset by 180 degrees)
+        this.blueCircle.setPosition(
+          this.pivotX + radius * Math.cos(this.globalAngle + Math.PI),
+          this.pivotY + radius * Math.sin(this.globalAngle + Math.PI),
+        );
+      }
+
+      function hitObstacle(scene, circle, obstacle) {
+        console.log("Collision detected with:", circle, obstacle); // Debug log for callback issues
+        scene.gameOverFlag = true;
+        if (scene.redCircle) scene.redCircle.destroy(); // Destroy red sprite
+        if (scene.blueCircle) scene.blueCircle.destroy(); // Destroy blue sprite
+        if (scene.redParticles) scene.redParticles.destroy(); // Destroy red particles
+        if (scene.blueParticles) scene.blueParticles.destroy(); // Destroy blue particles
+        if (scene.backgroundParticles) scene.backgroundParticles.destroy(); // Destroy background particles
+        if (scene.obstacles && scene.obstacles.children) {
+          scene.obstacles.children.each(function (child) {
+            if (child.body) {
+              child.setVelocityY(0); // Stop each obstacle
+            }
+          });
+        }
+
+        try {
+          if (
+            window.AtomicGuestSDK &&
+            window.AtomicGuestSDK.singlePlayer &&
+            window.AtomicGuestSDK.singlePlayer.actions &&
+            window.AtomicGuestSDK.singlePlayer.actions.gameOver
+          ) {
+            window.AtomicGuestSDK.singlePlayer.actions.gameOver({ score: scene.score });
+          }
+        } catch (e) {
+          console.warn("Failed to call AtomicGuestSDK.gameOver:", e.message || e);
+        }
+      }
+
+      function collectCoin(scene, coin) {
+        scene.score += 100; // Add 100 points
+        if (scene.scoreText) {
+          // Added null check
+          scene.scoreText.setText("Score: " + scene.score);
+        }
+        coin.destroy(); // Remove the coin
+      }
+    </script>
+  <script src="atoms-catalog-entry.js"></script></body>
+</html>
