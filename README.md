@@ -14,6 +14,7 @@ Fixed games for Brain League review. Each folder contains the edited game files.
 | orchard-slice | Fixed | SDK start signal |
 | number-pop | Fixed | SDK start signal, progressive difficulty (faster enemies in level 4), score/lives HUD |
 | number-nest | Fixed | SDK start signal, frame-rate independent movement, progressive difficulty (faster targets over time) |
+| sum-sprint | Fixed | SDK start signal, score init fix, progressive difficulty (shrinking timer) |
 
 ## Structure
 
