@@ -1,0 +1,641 @@
+<!doctype html><script>(function() {
+  if (window.__atomicRuntimeNetworkGuardInstalled) return;
+  window.__atomicRuntimeNetworkGuardInstalled = true;
+
+  // Older SDK bundles accept any window message. A sibling game can hold a
+  // WindowProxy even though the browser forbids reading its DOM. Filter real
+  // cross-window messages before those SDK listeners run; only this game's
+  // parent may supply host events. Keep self-posted library messages working.
+  // Native WebViews are top-level and inject their own source-less messages.
+  if (window.top !== window && typeof window.addEventListener === 'function') {
+    window.addEventListener('message', function(event) {
+      if (event.source && event.source !== window.parent && event.source !== window) {
+        event.stopImmediatePropagation();
+      }
+    }, true);
+  }
+
+  const allowExternalHosts = false;
+
+  const esmShUnscopedPackages = ["phaser","three","pixi","pixijs","playcanvas","cannon-es","cannon","crashcat"];
+  const esmShScopedPrefixes = ["@babylonjs/"];
+
+  const allowedHostPatterns = [
+    /(^|\.)vercel-storage\.com$/i,
+    /(^|\.)vercel\.storage$/i,
+    /^cdn\.jsdelivr\.net$/i,
+    /^cdn\.babylonjs\.com$/i,
+    /^esm\.sh$/i,
+    /^raw\.githack\.com$/i,
+    /^cdn\.statically\.io$/i,
+    /^cdnjs\.cloudflare\.com$/i,
+    /^fonts\.googleapis\.com$/i,
+    /^fonts\.gstatic\.com$/i,
+  ];
+
+  function isAllowedDictionaryPath(pathname) {
+    return /(?:words?[_-]?alpha|wordlist|dictionary|enable1|word\s*list).*\.txt$/i.test(pathname);
+  }
+
+  function isAllowedJsdelivrPath(pathname) {
+    if (new RegExp("^\\/npm\\/(?:phaser(?:@|\\/|$)|three(?:@|\\/|$)|pixi(?:js)?(?:@|\\/|$)|@babylonjs\\/|playcanvas(?:@|\\/|$)|cannon-es(?:@|\\/|$)|cannon(?:@|\\/|$)|crashcat(?:@|\\/|$))", 'i').test(pathname)) {
+      return true;
+    }
+
+    if (/^\/gh\//i.test(pathname)) {
+      return isAllowedDictionaryPath(pathname);
+    }
+
+    return false;
+  }
+
+  function isAllowedBabylonjsCdnPath(pathname) {
+    if (pathname.includes('..')) return false;
+    return new RegExp("^\\/(?:babylon(?:[-\\d.]+)?(?:\\.(?:max|min|lite))?\\.js|loaders\\/babylonjs\\.loaders(?:\\.min)?\\.js|(?:gui|materialsLibrary|serializers|postProcessLibrary|proceduralTexturesLibrary)\\/[^/?#]+\\.js)$", 'i').test(pathname);
+  }
+
+  function isAllowedEsmShPath(pathname) {
+    if (pathname.includes('..')) return false;
+
+    const scoped = pathname.match(/^\/(@[^/@]+)\/([^/@]+)(?:@([^/?#]+))?(?:\/(.*))?$/);
+    const pkg = scoped
+      ? (scoped[1] + '/' + scoped[2]).toLowerCase()
+      : (pathname.match(/^\/([^/@]+)(?:@([^/?#]+))?(?:\/(.*))?$/) || [])[1]?.trim().toLowerCase();
+
+    if (!pkg) return false;
+    if (esmShUnscopedPackages.indexOf(pkg) !== -1) return true;
+    return esmShScopedPrefixes.some(function(prefix) { return pkg.indexOf(prefix) === 0; });
+  }
+
+  function resolveUrl(target) {
+    try {
+      return new URL(String(target), document.baseURI || window.location.href);
+    } catch (_error) {
+      return null;
+    }
+  }
+
+  function isAllowedTarget(target) {
+    const raw = String(target || '').trim();
+    if (!raw) return true;
+    if (raw.startsWith('data:') || raw.startsWith('blob:')) return true;
+
+    const resolved = resolveUrl(raw);
+    if (!resolved) return false;
+
+
+    // Everything below is the CDN allowlist, which is what a signalling socket
+    // trips. A desktop-only game is past it.
+    if (allowExternalHosts) return true;
+
+    if (resolved.origin === window.location.origin) return true;
+    if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') return false;
+    if (!allowedHostPatterns.some((pattern) => pattern.test(resolved.hostname))) return false;
+
+    if (resolved.hostname === 'cdn.jsdelivr.net') {
+      return isAllowedJsdelivrPath(resolved.pathname);
+    }
+
+    if (resolved.hostname === 'cdn.babylonjs.com') {
+      return isAllowedBabylonjsCdnPath(resolved.pathname);
+    }
+
+    if (resolved.hostname === 'esm.sh') {
+      return isAllowedEsmShPath(resolved.pathname);
+    }
+
+    if (resolved.hostname === 'raw.githack.com' || resolved.hostname === 'cdn.statically.io') {
+      return isAllowedDictionaryPath(resolved.pathname);
+    }
+
+    if (resolved.hostname === 'cdnjs.cloudflare.com') {
+      return /^\/ajax\/libs\//i.test(resolved.pathname);
+    }
+
+    return true;
+  }
+
+  function blockedError(kind, target) {
+    const message = '[AtomicSecurity] Blocked ' + kind + ' request to ' + target;
+    try {
+      console.warn(message);
+    } catch (_error) {}
+    return new Error(message);
+  }
+
+  const originalFetch = window.fetch;
+  if (typeof originalFetch === 'function') {
+    window.fetch = function(input) {
+      const target =
+        typeof input === 'string'
+          ? input
+          : input && typeof input.url === 'string'
+            ? input.url
+            : String(input || '');
+
+      if (!isAllowedTarget(target)) {
+        return Promise.reject(blockedError('fetch', target));
+      }
+
+      return originalFetch.apply(this, arguments);
+    };
+  }
+
+  if (window.XMLHttpRequest && window.XMLHttpRequest.prototype) {
+    const originalOpen = window.XMLHttpRequest.prototype.open;
+    window.XMLHttpRequest.prototype.open = function(method, url) {
+      if (!isAllowedTarget(url)) {
+        throw blockedError('XMLHttpRequest', url);
+      }
+      return originalOpen.apply(this, arguments);
+    };
+  }
+
+  if (navigator && typeof navigator.sendBeacon === 'function') {
+    const originalSendBeacon = navigator.sendBeacon.bind(navigator);
+    navigator.sendBeacon = function(url, data) {
+      if (!isAllowedTarget(url)) {
+        blockedError('sendBeacon', url);
+        return false;
+      }
+      return originalSendBeacon(url, data);
+    };
+  }
+
+  if (window.WebSocket) {
+    const OriginalWebSocket = window.WebSocket;
+    window.WebSocket = function(url, protocols) {
+      if (!isAllowedTarget(url)) {
+        throw blockedError('WebSocket', url);
+      }
+      return protocols === undefined ? new OriginalWebSocket(url) : new OriginalWebSocket(url, protocols);
+    };
+    window.WebSocket.prototype = OriginalWebSocket.prototype;
+    window.WebSocket.CONNECTING = OriginalWebSocket.CONNECTING;
+    window.WebSocket.OPEN = OriginalWebSocket.OPEN;
+    window.WebSocket.CLOSING = OriginalWebSocket.CLOSING;
+    window.WebSocket.CLOSED = OriginalWebSocket.CLOSED;
+  }
+
+  if (window.EventSource) {
+    const OriginalEventSource = window.EventSource;
+    window.EventSource = function(url, config) {
+      if (!isAllowedTarget(url)) {
+        throw blockedError('EventSource', url);
+      }
+      return config === undefined ? new OriginalEventSource(url) : new OriginalEventSource(url, config);
+    };
+    window.EventSource.prototype = OriginalEventSource.prototype;
+  }
+})();</script>
+
+<html lang="en">
+  <head>
+<script src="../runtime/guest.js" data-game-id="5077-sprout-stack" data-ready="load"></script>
+<script>window.postMessage({__atomicBridge:true,type:'start'},location.origin);</script>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>Sprout Stack</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        background: #87ceeb;
+        width: 100vw;
+        height: 100vh;
+        overflow: hidden;
+      }
+      body {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      #game-container {
+        position: relative;
+        width: 100vw;
+        height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      canvas {
+        image-rendering: pixelated;
+        border: 4px solid #000;
+        max-width: 100%;
+        max-height: 100%;
+        position: absolute;
+      }
+    </style>
+    
+
+    <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap" rel="stylesheet" />
+    <style>
+      canvas {
+        font-family: "Press Start 2P", monospace;
+      }
+    </style>
+  <style id="playroom-art-v2">
+html,body{background:#c7d7bb}canvas{image-rendering:auto!important}
+</style>
+<style id="atomic-viewport-fit">html,body,#game-container{width:100%;height:100%;margin:0}#game{border:0;max-width:none;max-height:none;object-fit:contain}</style></head>
+  <body>
+    <div id="game-container">
+      <canvas id="game" width="360" height="607"></canvas>
+    </div>
+    <script>
+      // Global error handlers for MetaMask/Web3 connection issues
+      window.addEventListener("error", function (event) {
+        if (
+          event.error &&
+          event.error.message &&
+          (event.error.message.includes("MetaMask") ||
+            event.error.message.includes("Failed to connect") ||
+            event.error.message.includes("ethereum"))
+        ) {
+          console.log("Web3/MetaMask error handled - game continuing without blockchain features");
+          event.preventDefault();
+          return true;
+        }
+      });
+
+      window.addEventListener("unhandledrejection", function (event) {
+        if (
+          event.reason &&
+          ((event.reason.message &&
+            (event.reason.message.includes("MetaMask") ||
+              event.reason.message.includes("Failed to connect") ||
+              event.reason.message.includes("ethereum"))) ||
+            (typeof event.reason === "string" &&
+              (event.reason.includes("MetaMask") || event.reason.includes("Failed to connect"))))
+        ) {
+          console.log("Web3/MetaMask promise rejection handled - game continuing");
+          event.preventDefault();
+          return true;
+        }
+      });
+
+      // Responsive canvas scaling
+      function resizeCanvas() {
+        const container = document.getElementById("game-container");
+        const canvas = document.getElementById("game");
+        if (!canvas.dataset.atomicHeight || canvas.dataset.atomicHeight === "NaN") {
+          const h = (window.innerWidth > 0) ? 360 * window.innerHeight / window.innerWidth : 607;
+          canvas.dataset.atomicHeight = String(h);
+          canvas.width = 360;
+          canvas.height = Math.round(h);
+        }
+        canvas.style.width = "100%";
+        canvas.style.height = "100%";
+      }
+
+      window.addEventListener("resize", resizeCanvas);
+      window.addEventListener("load", resizeCanvas);
+      resizeCanvas();
+      const cvs = document.getElementById("game");
+      const ctx = cvs.getContext("2d");
+      ctx.imageSmoothingEnabled = true;
+
+      const builderImg = new Image();
+      builderImg.src =
+        "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNTYiIGhlaWdodD0iMjU2IiB2aWV3Qm94PSIwIDAgMjU2IDI1NiI+PGRlZnM+PC9kZWZzPjxlbGxpcHNlIGN4PSIxMjgiIGN5PSIyMzQiIHJ4PSI2OSIgcnk9IjExIiBmaWxsPSIjMzQ1YzQ0IiBvcGFjaXR5PSIuMiIvPjxwYXRoIGQ9Ik04NSAxMzRoODlsLTkgOTBIOTRaIiBmaWxsPSIjYzQ4NDU5IiBzdHJva2U9IiM4ZjYyNGMiIHN0cm9rZS13aWR0aD0iMyIvPjxwYXRoIGQ9Ik03OCAxMzFoMTAzdjIzSDc4WiIgZmlsbD0iI2UyYTE3MSIvPjxwYXRoIGQ9Ik0xMDIgMTYwaDU2djUyaC01NloiIGZpbGw9IiNlZGM5OTUiLz48Y2lyY2xlIGN4PSIxMTciIGN5PSIxODIiIHI9IjQiIGZpbGw9IiMzYTU2NDQiLz48Y2lyY2xlIGN4PSIxNDQiIGN5PSIxODIiIHI9IjQiIGZpbGw9IiMzYTU2NDQiLz48cGF0aCBkPSJNMTIyIDE5NXE5IDcgMTcgMCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjNzk1ZDQzIiBzdHJva2Utd2lkdGg9IjMiLz48cGF0aCBkPSJNMTI5IDEzN1Y1NiIgc3Ryb2tlPSIjNTE3ZDUxIiBzdHJva2Utd2lkdGg9IjciLz48cGF0aCBkPSJNMTI5IDEwNVE1MSAxMTQgNTUgNTJxNjQtNCA3NCA1MyIgZmlsbD0iIzdmYmE3NCIvPjxwYXRoIGQ9Ik0xMzEgODZxLTItNTcgNjEtNTggNiA1Mi02MSA1OCIgZmlsbD0iIzViOWI2NSIvPjxwYXRoIGQ9Im02MyA2MSA2NSA0NG0xMC0yNSA0NC00MyIgc3Ryb2tlPSIjYjVkMThhIiBzdHJva2Utd2lkdGg9IjMiLz48cGF0aCBkPSJtOTIgMjIyLTE4IDltOTAtOSAxOCA5IiBzdHJva2U9IiM2YjY1NDciIHN0cm9rZS13aWR0aD0iMTAiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPjxwYXRoIGQ9Ik04MyAxNjdxLTI1IDYtMjctMThtMTE5IDE4cTI3IDQgMzEtMTMiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzZlOTY1YSIgc3Ryb2tlLXdpZHRoPSI5IiBzdHJva2UtbGluZWNhcD0icm91bmQiLz48L3N2Zz4KPCEtLSBhc3NldCBzbG90IDAgLS0+";
+      builderImg.onerror = () => {
+        console.error("❌ Failed to load builder sprite image.");
+      };
+
+      const W = 360,
+        H = Number(cvs.dataset.atomicHeight);
+      const BLOCK_H = 40,
+        BLOCK_R = 6,
+        DROP_MULT = 4;
+      const COLORS = ["#bd825e", "#809879", "#d5ae77", "#83a49a", "#b79985"];
+
+      const tile = document.createElement("canvas");
+      tile.width = 16;
+      tile.height = BLOCK_H * 2;
+      const tctx = tile.getContext("2d");
+      tctx.fillStyle = "#6d9267";
+      tctx.fillRect(0, 0, 16, 16);
+      tctx.fillStyle = "#8a9e71";
+      tctx.fillRect(0, 16, 16, 16);
+      tctx.fillStyle = "#987f5c";
+      tctx.fillRect(0, 32, 16, 48);
+      const groundPat = ctx.createPattern(tile, "repeat");
+
+      const clouds = [
+        { x: 20, y: 200 },
+        { x: 180, y: 350 },
+        { x: 80, y: 500 },
+      ];
+
+      let stack = [],
+        slices = [],
+        curX = 0,
+        curW = 0,
+        speed = 0,
+        dir = 1;
+      let score = 0,
+        gameOver = false,
+        cam = 0,
+        camTarget = 0;
+      let dropping = false,
+        dropY = 0,
+        dropTargetY = 0;
+      let charFacingRight = true,
+        restartCooldown = false,
+        readyToPlay = false;
+      let isResetting = false;
+      let lastTime = 0, perfectStreak = 0;
+      const PERFECT_THRESHOLD = 5;
+
+      function worldToScreen(y) {
+        return H - BLOCK_H - (y - cam);
+      }
+
+      const greenhouseArt = new Image();greenhouseArt.src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIzNjAiIGhlaWdodD0iNjQwIiB2aWV3Qm94PSIwIDAgMzYwIDY0MCI+PGRlZnM+PGxpbmVhckdyYWRpZW50IGlkPSJza3kiIHgyPSIwIiB5Mj0iMSI+PHN0b3Agc3RvcC1jb2xvcj0iI2YzZGZiNyIvPjxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iI2I4ZDBiYiIvPjwvbGluZWFyR3JhZGllbnQ+PC9kZWZzPjxyZWN0IHdpZHRoPSIzNjAiIGhlaWdodD0iNjQwIiBmaWxsPSJ1cmwoI3NreSkiLz48Y2lyY2xlIGN4PSIyODYiIGN5PSIxMzUiIHI9IjYxIiBmaWxsPSIjZmZmMGMzIiBvcGFjaXR5PSIuOCIvPjxjaXJjbGUgY3g9IjI4NiIgY3k9IjEzNSIgcj0iNzYiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2Y5ZTdiZiIgc3Ryb2tlLXdpZHRoPSIxIi8+PGcgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjNzE5NThiIiBvcGFjaXR5PSIuMTIiPjxwYXRoIGQ9Ik0tODAgNjQwVjIzMFExODAtNDAgNDQwIDIzMHY0MTBNLTgwIDIzMGg1MjBNMCA2NDBWMTY3bTkwIDQ3M1YxMDVtOTAgNTM1Vjg2bTkwIDU1NFYxMDVtOTAgNTM1VjE2N00tODAgMzgwaDUyME0tODAgNTI1aDUyMCIgc3Ryb2tlLXdpZHRoPSIzIi8+PC9nPjxwYXRoIGQ9Ik0wIDQ5MHE2NS04MCAxMjAgMHQxMjAgMCAxMjAgMHYxNTBIMFoiIGZpbGw9IiM4M2FiOTUiIG9wYWNpdHk9Ii4yOCIvPjxwYXRoIGQ9Ik0wIDU0OHE4NS04OCAxODIgMHQxNzggMHY5MkgwWiIgZmlsbD0iIzU4OGI3OCIgb3BhY2l0eT0iLjIyIi8+PGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoOCA1OTApIj48cGF0aCBkPSJNMCA1MFYtNjUiIHN0cm9rZT0iIzRjN2I2MiIgc3Ryb2tlLXdpZHRoPSIyIi8+PGVsbGlwc2UgY3g9Ii04IiBjeT0iMCIgcng9IjgiIHJ5PSIxOCIgdHJhbnNmb3JtPSJyb3RhdGUoLTQwIC04IDApIiBmaWxsPSIjNzA5Yjc5Ii8+PGVsbGlwc2UgY3g9IjgiIGN5PSI2IiByeD0iOCIgcnk9IjE4IiB0cmFuc2Zvcm09InJvdGF0ZSg0MCA4IDYpIiBmaWxsPSIjOTBhZDgwIi8+PGVsbGlwc2UgY3g9Ii04IiBjeT0iLTE2IiByeD0iOCIgcnk9IjE4IiB0cmFuc2Zvcm09InJvdGF0ZSgtNDAgLTggLTE2KSIgZmlsbD0iIzcwOWI3OSIvPjxlbGxpcHNlIGN4PSI4IiBjeT0iLTEwIiByeD0iOCIgcnk9IjE4IiB0cmFuc2Zvcm09InJvdGF0ZSg0MCA4IC0xMCkiIGZpbGw9IiM5MGFkODAiLz48ZWxsaXBzZSBjeD0iLTgiIGN5PSItMzIiIHJ4PSI4IiByeT0iMTgiIHRyYW5zZm9ybT0icm90YXRlKC00MCAtOCAtMzIpIiBmaWxsPSIjNzA5Yjc5Ii8+PGVsbGlwc2UgY3g9IjgiIGN5PSItMjYiIHJ4PSI4IiByeT0iMTgiIHRyYW5zZm9ybT0icm90YXRlKDQwIDggLTI2KSIgZmlsbD0iIzkwYWQ4MCIvPjxlbGxpcHNlIGN4PSItOCIgY3k9Ii00OCIgcng9IjgiIHJ5PSIxOCIgdHJhbnNmb3JtPSJyb3RhdGUoLTQwIC04IC00OCkiIGZpbGw9IiM3MDliNzkiLz48ZWxsaXBzZSBjeD0iOCIgY3k9Ii00MiIgcng9IjgiIHJ5PSIxOCIgdHJhbnNmb3JtPSJyb3RhdGUoNDAgOCAtNDIpIiBmaWxsPSIjOTBhZDgwIi8+PC9nPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDE1IDU0MikiPjxwYXRoIGQ9Ik0wIDUwVi02NSIgc3Ryb2tlPSIjNGM3YjYyIiBzdHJva2Utd2lkdGg9IjIiLz48ZWxsaXBzZSBjeD0iLTgiIGN5PSIwIiByeD0iOCIgcnk9IjE4IiB0cmFuc2Zvcm09InJvdGF0ZSgtNDAgLTggMCkiIGZpbGw9IiM3MDliNzkiLz48ZWxsaXBzZSBjeD0iOCIgY3k9IjYiIHJ4PSI4IiByeT0iMTgiIHRyYW5zZm9ybT0icm90YXRlKDQwIDggNikiIGZpbGw9IiM5MGFkODAiLz48ZWxsaXBzZSBjeD0iLTgiIGN5PSItMTYiIHJ4PSI4IiByeT0iMTgiIHRyYW5zZm9ybT0icm90YXRlKC00MCAtOCAtMTYpIiBmaWxsPSIjNzA5Yjc5Ii8+PGVsbGlwc2UgY3g9IjgiIGN5PSItMTAiIHJ4PSI4IiByeT0iMTgiIHRyYW5zZm9ybT0icm90YXRlKDQwIDggLTEwKSIgZmlsbD0iIzkwYWQ4MCIvPjxlbGxpcHNlIGN4PSItOCIgY3k9Ii0zMiIgcng9IjgiIHJ5PSIxOCIgdHJhbnNmb3JtPSJyb3RhdGUoLTQwIC04IC0zMikiIGZpbGw9IiM3MDliNzkiLz48ZWxsaXBzZSBjeD0iOCIgY3k9Ii0yNiIgcng9IjgiIHJ5PSIxOCIgdHJhbnNmb3JtPSJyb3RhdGUoNDAgOCAtMjYpIiBmaWxsPSIjOTBhZDgwIi8+PGVsbGlwc2UgY3g9Ii04IiBjeT0iLTQ4IiByeD0iOCIgcnk9IjE4IiB0cmFuc2Zvcm09InJvdGF0ZSgtNDAgLTggLTQ4KSIgZmlsbD0iIzcwOWI3OSIvPjxlbGxpcHNlIGN4PSI4IiBjeT0iLTQyIiByeD0iOCIgcnk9IjE4IiB0cmFuc2Zvcm09InJvdGF0ZSg0MCA4IC00MikiIGZpbGw9IiM5MGFkODAiLz48L2c+PGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMTEgNTI4KSI+PHBhdGggZD0iTTAgNTBWLTY1IiBzdHJva2U9IiM0YzdiNjIiIHN0cm9rZS13aWR0aD0iMiIvPjxlbGxpcHNlIGN4PSItOCIgY3k9IjAiIHJ4PSI4IiByeT0iMTgiIHRyYW5zZm9ybT0icm90YXRlKC00MCAtOCAwKSIgZmlsbD0iIzcwOWI3OSIvPjxlbGxpcHNlIGN4PSI4IiBjeT0iNiIgcng9IjgiIHJ5PSIxOCIgdHJhbnNmb3JtPSJyb3RhdGUoNDAgOCA2KSIgZmlsbD0iIzkwYWQ4MCIvPjxlbGxpcHNlIGN4PSItOCIgY3k9Ii0xNiIgcng9IjgiIHJ5PSIxOCIgdHJhbnNmb3JtPSJyb3RhdGUoLTQwIC04IC0xNikiIGZpbGw9IiM3MDliNzkiLz48ZWxsaXBzZSBjeD0iOCIgY3k9Ii0xMCIgcng9IjgiIHJ5PSIxOCIgdHJhbnNmb3JtPSJyb3RhdGUoNDAgOCAtMTApIiBmaWxsPSIjOTBhZDgwIi8+PGVsbGlwc2UgY3g9Ii04IiBjeT0iLTMyIiByeD0iOCIgcnk9IjE4IiB0cmFuc2Zvcm09InJvdGF0ZSgtNDAgLTggLTMyKSIgZmlsbD0iIzcwOWI3OSIvPjxlbGxpcHNlIGN4PSI4IiBjeT0iLTI2IiByeD0iOCIgcnk9IjE4IiB0cmFuc2Zvcm09InJvdGF0ZSg0MCA4IC0yNikiIGZpbGw9IiM5MGFkODAiLz48ZWxsaXBzZSBjeD0iLTgiIGN5PSItNDgiIHJ4PSI4IiByeT0iMTgiIHRyYW5zZm9ybT0icm90YXRlKC00MCAtOCAtNDgpIiBmaWxsPSIjNzA5Yjc5Ii8+PGVsbGlwc2UgY3g9IjgiIGN5PSItNDIiIHJ4PSI4IiByeT0iMTgiIHRyYW5zZm9ybT0icm90YXRlKDQwIDggLTQyKSIgZmlsbD0iIzkwYWQ4MCIvPjwvZz48ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSgxMyA0NzEpIj48cGF0aCBkPSJNMCA1MFYtNjUiIHN0cm9rZT0iIzRjN2I2MiIgc3Ryb2tlLXdpZHRoPSIyIi8+PGVsbGlwc2UgY3g9Ii04IiBjeT0iMCIgcng9IjgiIHJ5PSIxOCIgdHJhbnNmb3JtPSJyb3RhdGUoLTQwIC04IDApIiBmaWxsPSIjNzA5Yjc5Ii8+PGVsbGlwc2UgY3g9IjgiIGN5PSI2IiByeD0iOCIgcnk9IjE4IiB0cmFuc2Zvcm09InJvdGF0ZSg0MCA4IDYpIiBmaWxsPSIjOTBhZDgwIi8+PGVsbGlwc2UgY3g9Ii04IiBjeT0iLTE2IiByeD0iOCIgcnk9IjE4IiB0cmFuc2Zvcm09InJvdGF0ZSgtNDAgLTggLTE2KSIgZmlsbD0iIzcwOWI3OSIvPjxlbGxpcHNlIGN4PSI4IiBjeT0iLTEwIiByeD0iOCIgcnk9IjE4IiB0cmFuc2Zvcm09InJvdGF0ZSg0MCA4IC0xMCkiIGZpbGw9IiM5MGFkODAiLz48ZWxsaXBzZSBjeD0iLTgiIGN5PSItMzIiIHJ4PSI4IiByeT0iMTgiIHRyYW5zZm9ybT0icm90YXRlKC00MCAtOCAtMzIpIiBmaWxsPSIjNzA5Yjc5Ii8+PGVsbGlwc2UgY3g9IjgiIGN5PSItMjYiIHJ4PSI4IiByeT0iMTgiIHRyYW5zZm9ybT0icm90YXRlKDQwIDggLTI2KSIgZmlsbD0iIzkwYWQ4MCIvPjxlbGxpcHNlIGN4PSItOCIgY3k9Ii00OCIgcng9IjgiIHJ5PSIxOCIgdHJhbnNmb3JtPSJyb3RhdGUoLTQwIC04IC00OCkiIGZpbGw9IiM3MDliNzkiLz48ZWxsaXBzZSBjeD0iOCIgY3k9Ii00MiIgcng9IjgiIHJ5PSIxOCIgdHJhbnNmb3JtPSJyb3RhdGUoNDAgOCAtNDIpIiBmaWxsPSIjOTBhZDgwIi8+PC9nPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDExIDYzOCkiPjxwYXRoIGQ9Ik0wIDUwVi02NSIgc3Ryb2tlPSIjNGM3YjYyIiBzdHJva2Utd2lkdGg9IjIiLz48ZWxsaXBzZSBjeD0iLTgiIGN5PSIwIiByeD0iOCIgcnk9IjE4IiB0cmFuc2Zvcm09InJvdGF0ZSgtNDAgLTggMCkiIGZpbGw9IiM3MDliNzkiLz48ZWxsaXBzZSBjeD0iOCIgY3k9IjYiIHJ4PSI4IiByeT0iMTgiIHRyYW5zZm9ybT0icm90YXRlKDQwIDggNikiIGZpbGw9IiM5MGFkODAiLz48ZWxsaXBzZSBjeD0iLTgiIGN5PSItMTYiIHJ4PSI4IiByeT0iMTgiIHRyYW5zZm9ybT0icm90YXRlKC00MCAtOCAtMTYpIiBmaWxsPSIjNzA5Yjc5Ii8+PGVsbGlwc2UgY3g9IjgiIGN5PSItMTAiIHJ4PSI4IiByeT0iMTgiIHRyYW5zZm9ybT0icm90YXRlKDQwIDggLTEwKSIgZmlsbD0iIzkwYWQ4MCIvPjxlbGxpcHNlIGN4PSItOCIgY3k9Ii0zMiIgcng9IjgiIHJ5PSIxOCIgdHJhbnNmb3JtPSJyb3RhdGUoLTQwIC04IC0zMikiIGZpbGw9IiM3MDliNzkiLz48ZWxsaXBzZSBjeD0iOCIgY3k9Ii0yNiIgcng9IjgiIHJ5PSIxOCIgdHJhbnNmb3JtPSJyb3RhdGUoNDAgOCAtMjYpIiBmaWxsPSIjOTBhZDgwIi8+PGVsbGlwc2UgY3g9Ii04IiBjeT0iLTQ4IiByeD0iOCIgcnk9IjE4IiB0cmFuc2Zvcm09InJvdGF0ZSgtNDAgLTggLTQ4KSIgZmlsbD0iIzcwOWI3OSIvPjxlbGxpcHNlIGN4PSI4IiBjeT0iLTQyIiByeD0iOCIgcnk9IjE4IiB0cmFuc2Zvcm09InJvdGF0ZSg0MCA4IC00MikiIGZpbGw9IiM5MGFkODAiLz48L2c+PGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMzAgNTM2KSI+PHBhdGggZD0iTTAgNTBWLTY1IiBzdHJva2U9IiM0YzdiNjIiIHN0cm9rZS13aWR0aD0iMiIvPjxlbGxpcHNlIGN4PSItOCIgY3k9IjAiIHJ4PSI4IiByeT0iMTgiIHRyYW5zZm9ybT0icm90YXRlKC00MCAtOCAwKSIgZmlsbD0iIzcwOWI3OSIvPjxlbGxpcHNlIGN4PSI4IiBjeT0iNiIgcng9IjgiIHJ5PSIxOCIgdHJhbnNmb3JtPSJyb3RhdGUoNDAgOCA2KSIgZmlsbD0iIzkwYWQ4MCIvPjxlbGxpcHNlIGN4PSItOCIgY3k9Ii0xNiIgcng9IjgiIHJ5PSIxOCIgdHJhbnNmb3JtPSJyb3RhdGUoLTQwIC04IC0xNikiIGZpbGw9IiM3MDliNzkiLz48ZWxsaXBzZSBjeD0iOCIgY3k9Ii0xMCIgcng9IjgiIHJ5PSIxOCIgdHJhbnNmb3JtPSJyb3RhdGUoNDAgOCAtMTApIiBmaWxsPSIjOTBhZDgwIi8+PGVsbGlwc2UgY3g9Ii04IiBjeT0iLTMyIiByeD0iOCIgcnk9IjE4IiB0cmFuc2Zvcm09InJvdGF0ZSgtNDAgLTggLTMyKSIgZmlsbD0iIzcwOWI3OSIvPjxlbGxpcHNlIGN4PSI4IiBjeT0iLTI2IiByeD0iOCIgcnk9IjE4IiB0cmFuc2Zvcm09InJvdGF0ZSg0MCA4IC0yNikiIGZpbGw9IiM5MGFkODAiLz48ZWxsaXBzZSBjeD0iLTgiIGN5PSItNDgiIHJ4PSI4IiByeT0iMTgiIHRyYW5zZm9ybT0icm90YXRlKC00MCAtOCAtNDgpIiBmaWxsPSIjNzA5Yjc5Ii8+PGVsbGlwc2UgY3g9IjgiIGN5PSItNDIiIHJ4PSI4IiByeT0iMTgiIHRyYW5zZm9ybT0icm90YXRlKDQwIDggLTQyKSIgZmlsbD0iIzkwYWQ4MCIvPjwvZz48ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSgwIDYzMikiPjxwYXRoIGQ9Ik0wIDUwVi02NSIgc3Ryb2tlPSIjNGM3YjYyIiBzdHJva2Utd2lkdGg9IjIiLz48ZWxsaXBzZSBjeD0iLTgiIGN5PSIwIiByeD0iOCIgcnk9IjE4IiB0cmFuc2Zvcm09InJvdGF0ZSgtNDAgLTggMCkiIGZpbGw9IiM3MDliNzkiLz48ZWxsaXBzZSBjeD0iOCIgY3k9IjYiIHJ4PSI4IiByeT0iMTgiIHRyYW5zZm9ybT0icm90YXRlKDQwIDggNikiIGZpbGw9IiM5MGFkODAiLz48ZWxsaXBzZSBjeD0iLTgiIGN5PSItMTYiIHJ4PSI4IiByeT0iMTgiIHRyYW5zZm9ybT0icm90YXRlKC00MCAtOCAtMTYpIiBmaWxsPSIjNzA5Yjc5Ii8+PGVsbGlwc2UgY3g9IjgiIGN5PSItMTAiIHJ4PSI4IiByeT0iMTgiIHRyYW5zZm9ybT0icm90YXRlKDQwIDggLTEwKSIgZmlsbD0iIzkwYWQ4MCIvPjxlbGxpcHNlIGN4PSItOCIgY3k9Ii0zMiIgcng9IjgiIHJ5PSIxOCIgdHJhbnNmb3JtPSJyb3RhdGUoLTQwIC04IC0zMikiIGZpbGw9IiM3MDliNzkiLz48ZWxsaXBzZSBjeD0iOCIgY3k9Ii0yNiIgcng9IjgiIHJ5PSIxOCIgdHJhbnNmb3JtPSJyb3RhdGUoNDAgOCAtMjYpIiBmaWxsPSIjOTBhZDgwIi8+PGVsbGlwc2UgY3g9Ii04IiBjeT0iLTQ4IiByeD0iOCIgcnk9IjE4IiB0cmFuc2Zvcm09InJvdGF0ZSgtNDAgLTggLTQ4KSIgZmlsbD0iIzcwOWI3OSIvPjxlbGxpcHNlIGN4PSI4IiBjeT0iLTQyIiByeD0iOCIgcnk9IjE4IiB0cmFuc2Zvcm09InJvdGF0ZSg0MCA4IC00MikiIGZpbGw9IiM5MGFkODAiLz48L2c+PGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoLTEgNDcyKSI+PHBhdGggZD0iTTAgNTBWLTY1IiBzdHJva2U9IiM0YzdiNjIiIHN0cm9rZS13aWR0aD0iMiIvPjxlbGxpcHNlIGN4PSItOCIgY3k9IjAiIHJ4PSI4IiByeT0iMTgiIHRyYW5zZm9ybT0icm90YXRlKC00MCAtOCAwKSIgZmlsbD0iIzcwOWI3OSIvPjxlbGxpcHNlIGN4PSI4IiBjeT0iNiIgcng9IjgiIHJ5PSIxOCIgdHJhbnNmb3JtPSJyb3RhdGUoNDAgOCA2KSIgZmlsbD0iIzkwYWQ4MCIvPjxlbGxpcHNlIGN4PSItOCIgY3k9Ii0xNiIgcng9IjgiIHJ5PSIxOCIgdHJhbnNmb3JtPSJyb3RhdGUoLTQwIC04IC0xNikiIGZpbGw9IiM3MDliNzkiLz48ZWxsaXBzZSBjeD0iOCIgY3k9Ii0xMCIgcng9IjgiIHJ5PSIxOCIgdHJhbnNmb3JtPSJyb3RhdGUoNDAgOCAtMTApIiBmaWxsPSIjOTBhZDgwIi8+PGVsbGlwc2UgY3g9Ii04IiBjeT0iLTMyIiByeD0iOCIgcnk9IjE4IiB0cmFuc2Zvcm09InJvdGF0ZSgtNDAgLTggLTMyKSIgZmlsbD0iIzcwOWI3OSIvPjxlbGxpcHNlIGN4PSI4IiBjeT0iLTI2IiByeD0iOCIgcnk9IjE4IiB0cmFuc2Zvcm09InJvdGF0ZSg0MCA4IC0yNikiIGZpbGw9IiM5MGFkODAiLz48ZWxsaXBzZSBjeD0iLTgiIGN5PSItNDgiIHJ4PSI4IiByeT0iMTgiIHRyYW5zZm9ybT0icm90YXRlKC00MCAtOCAtNDgpIiBmaWxsPSIjNzA5Yjc5Ii8+PGVsbGlwc2UgY3g9IjgiIGN5PSItNDIiIHJ4PSI4IiByeT0iMTgiIHRyYW5zZm9ybT0icm90YXRlKDQwIDggLTQyKSIgZmlsbD0iIzkwYWQ4MCIvPjwvZz48ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSgzMzggNTQ3KSI+PHBhdGggZD0iTTAgNTBWLTY1IiBzdHJva2U9IiM0YzdiNjIiIHN0cm9rZS13aWR0aD0iMiIvPjxlbGxpcHNlIGN4PSItOCIgY3k9IjAiIHJ4PSI4IiByeT0iMTgiIHRyYW5zZm9ybT0icm90YXRlKC00MCAtOCAwKSIgZmlsbD0iIzcwOWI3OSIvPjxlbGxpcHNlIGN4PSI4IiBjeT0iNiIgcng9IjgiIHJ5PSIxOCIgdHJhbnNmb3JtPSJyb3RhdGUoNDAgOCA2KSIgZmlsbD0iIzkwYWQ4MCIvPjxlbGxpcHNlIGN4PSItOCIgY3k9Ii0xNiIgcng9IjgiIHJ5PSIxOCIgdHJhbnNmb3JtPSJyb3RhdGUoLTQwIC04IC0xNikiIGZpbGw9IiM3MDliNzkiLz48ZWxsaXBzZSBjeD0iOCIgY3k9Ii0xMCIgcng9IjgiIHJ5PSIxOCIgdHJhbnNmb3JtPSJyb3RhdGUoNDAgOCAtMTApIiBmaWxsPSIjOTBhZDgwIi8+PGVsbGlwc2UgY3g9Ii04IiBjeT0iLTMyIiByeD0iOCIgcnk9IjE4IiB0cmFuc2Zvcm09InJvdGF0ZSgtNDAgLTggLTMyKSIgZmlsbD0iIzcwOWI3OSIvPjxlbGxpcHNlIGN4PSI4IiBjeT0iLTI2IiByeD0iOCIgcnk9IjE4IiB0cmFuc2Zvcm09InJvdGF0ZSg0MCA4IC0yNikiIGZpbGw9IiM5MGFkODAiLz48ZWxsaXBzZSBjeD0iLTgiIGN5PSItNDgiIHJ4PSI4IiByeT0iMTgiIHRyYW5zZm9ybT0icm90YXRlKC00MCAtOCAtNDgpIiBmaWxsPSIjNzA5Yjc5Ii8+PGVsbGlwc2UgY3g9IjgiIGN5PSItNDIiIHJ4PSI4IiByeT0iMTgiIHRyYW5zZm9ybT0icm90YXRlKDQwIDggLTQyKSIgZmlsbD0iIzkwYWQ4MCIvPjwvZz48ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSgzNzIgNTU1KSI+PHBhdGggZD0iTTAgNTBWLTY1IiBzdHJva2U9IiM0YzdiNjIiIHN0cm9rZS13aWR0aD0iMiIvPjxlbGxpcHNlIGN4PSItOCIgY3k9IjAiIHJ4PSI4IiByeT0iMTgiIHRyYW5zZm9ybT0icm90YXRlKC00MCAtOCAwKSIgZmlsbD0iIzcwOWI3OSIvPjxlbGxpcHNlIGN4PSI4IiBjeT0iNiIgcng9IjgiIHJ5PSIxOCIgdHJhbnNmb3JtPSJyb3RhdGUoNDAgOCA2KSIgZmlsbD0iIzkwYWQ4MCIvPjxlbGxpcHNlIGN4PSItOCIgY3k9Ii0xNiIgcng9IjgiIHJ5PSIxOCIgdHJhbnNmb3JtPSJyb3RhdGUoLTQwIC04IC0xNikiIGZpbGw9IiM3MDliNzkiLz48ZWxsaXBzZSBjeD0iOCIgY3k9Ii0xMCIgcng9IjgiIHJ5PSIxOCIgdHJhbnNmb3JtPSJyb3RhdGUoNDAgOCAtMTApIiBmaWxsPSIjOTBhZDgwIi8+PGVsbGlwc2UgY3g9Ii04IiBjeT0iLTMyIiByeD0iOCIgcnk9IjE4IiB0cmFuc2Zvcm09InJvdGF0ZSgtNDAgLTggLTMyKSIgZmlsbD0iIzcwOWI3OSIvPjxlbGxpcHNlIGN4PSI4IiBjeT0iLTI2IiByeD0iOCIgcnk9IjE4IiB0cmFuc2Zvcm09InJvdGF0ZSg0MCA4IC0yNikiIGZpbGw9IiM5MGFkODAiLz48ZWxsaXBzZSBjeD0iLTgiIGN5PSItNDgiIHJ4PSI4IiByeT0iMTgiIHRyYW5zZm9ybT0icm90YXRlKC00MCAtOCAtNDgpIiBmaWxsPSIjNzA5Yjc5Ii8+PGVsbGlwc2UgY3g9IjgiIGN5PSItNDIiIHJ4PSI4IiByeT0iMTgiIHRyYW5zZm9ybT0icm90YXRlKDQwIDggLTQyKSIgZmlsbD0iIzkwYWQ4MCIvPjwvZz48ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSgzNjIgNTA2KSI+PHBhdGggZD0iTTAgNTBWLTY1IiBzdHJva2U9IiM0YzdiNjIiIHN0cm9rZS13aWR0aD0iMiIvPjxlbGxpcHNlIGN4PSItOCIgY3k9IjAiIHJ4PSI4IiByeT0iMTgiIHRyYW5zZm9ybT0icm90YXRlKC00MCAtOCAwKSIgZmlsbD0iIzcwOWI3OSIvPjxlbGxpcHNlIGN4PSI4IiBjeT0iNiIgcng9IjgiIHJ5PSIxOCIgdHJhbnNmb3JtPSJyb3RhdGUoNDAgOCA2KSIgZmlsbD0iIzkwYWQ4MCIvPjxlbGxpcHNlIGN4PSItOCIgY3k9Ii0xNiIgcng9IjgiIHJ5PSIxOCIgdHJhbnNmb3JtPSJyb3RhdGUoLTQwIC04IC0xNikiIGZpbGw9IiM3MDliNzkiLz48ZWxsaXBzZSBjeD0iOCIgY3k9Ii0xMCIgcng9IjgiIHJ5PSIxOCIgdHJhbnNmb3JtPSJyb3RhdGUoNDAgOCAtMTApIiBmaWxsPSIjOTBhZDgwIi8+PGVsbGlwc2UgY3g9Ii04IiBjeT0iLTMyIiByeD0iOCIgcnk9IjE4IiB0cmFuc2Zvcm09InJvdGF0ZSgtNDAgLTggLTMyKSIgZmlsbD0iIzcwOWI3OSIvPjxlbGxpcHNlIGN4PSI4IiBjeT0iLTI2IiByeD0iOCIgcnk9IjE4IiB0cmFuc2Zvcm09InJvdGF0ZSg0MCA4IC0yNikiIGZpbGw9IiM5MGFkODAiLz48ZWxsaXBzZSBjeD0iLTgiIGN5PSItNDgiIHJ4PSI4IiByeT0iMTgiIHRyYW5zZm9ybT0icm90YXRlKC00MCAtOCAtNDgpIiBmaWxsPSIjNzA5Yjc5Ii8+PGVsbGlwc2UgY3g9IjgiIGN5PSItNDIiIHJ4PSI4IiByeT0iMTgiIHRyYW5zZm9ybT0icm90YXRlKDQwIDggLTQyKSIgZmlsbD0iIzkwYWQ4MCIvPjwvZz48ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSgzNjcgNjI0KSI+PHBhdGggZD0iTTAgNTBWLTY1IiBzdHJva2U9IiM0YzdiNjIiIHN0cm9rZS13aWR0aD0iMiIvPjxlbGxpcHNlIGN4PSItOCIgY3k9IjAiIHJ4PSI4IiByeT0iMTgiIHRyYW5zZm9ybT0icm90YXRlKC00MCAtOCAwKSIgZmlsbD0iIzcwOWI3OSIvPjxlbGxpcHNlIGN4PSI4IiBjeT0iNiIgcng9IjgiIHJ5PSIxOCIgdHJhbnNmb3JtPSJyb3RhdGUoNDAgOCA2KSIgZmlsbD0iIzkwYWQ4MCIvPjxlbGxpcHNlIGN4PSItOCIgY3k9Ii0xNiIgcng9IjgiIHJ5PSIxOCIgdHJhbnNmb3JtPSJyb3RhdGUoLTQwIC04IC0xNikiIGZpbGw9IiM3MDliNzkiLz48ZWxsaXBzZSBjeD0iOCIgY3k9Ii0xMCIgcng9IjgiIHJ5PSIxOCIgdHJhbnNmb3JtPSJyb3RhdGUoNDAgOCAtMTApIiBmaWxsPSIjOTBhZDgwIi8+PGVsbGlwc2UgY3g9Ii04IiBjeT0iLTMyIiByeD0iOCIgcnk9IjE4IiB0cmFuc2Zvcm09InJvdGF0ZSgtNDAgLTggLTMyKSIgZmlsbD0iIzcwOWI3OSIvPjxlbGxpcHNlIGN4PSI4IiBjeT0iLTI2IiByeD0iOCIgcnk9IjE4IiB0cmFuc2Zvcm09InJvdGF0ZSg0MCA4IC0yNikiIGZpbGw9IiM5MGFkODAiLz48ZWxsaXBzZSBjeD0iLTgiIGN5PSItNDgiIHJ4PSI4IiByeT0iMTgiIHRyYW5zZm9ybT0icm90YXRlKC00MCAtOCAtNDgpIiBmaWxsPSIjNzA5Yjc5Ii8+PGVsbGlwc2UgY3g9IjgiIGN5PSItNDIiIHJ4PSI4IiByeT0iMTgiIHRyYW5zZm9ybT0icm90YXRlKDQwIDggLTQyKSIgZmlsbD0iIzkwYWQ4MCIvPjwvZz48ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSgzMzkgNDc1KSI+PHBhdGggZD0iTTAgNTBWLTY1IiBzdHJva2U9IiM0YzdiNjIiIHN0cm9rZS13aWR0aD0iMiIvPjxlbGxpcHNlIGN4PSItOCIgY3k9IjAiIHJ4PSI4IiByeT0iMTgiIHRyYW5zZm9ybT0icm90YXRlKC00MCAtOCAwKSIgZmlsbD0iIzcwOWI3OSIvPjxlbGxpcHNlIGN4PSI4IiBjeT0iNiIgcng9IjgiIHJ5PSIxOCIgdHJhbnNmb3JtPSJyb3RhdGUoNDAgOCA2KSIgZmlsbD0iIzkwYWQ4MCIvPjxlbGxpcHNlIGN4PSItOCIgY3k9Ii0xNiIgcng9IjgiIHJ5PSIxOCIgdHJhbnNmb3JtPSJyb3RhdGUoLTQwIC04IC0xNikiIGZpbGw9IiM3MDliNzkiLz48ZWxsaXBzZSBjeD0iOCIgY3k9Ii0xMCIgcng9IjgiIHJ5PSIxOCIgdHJhbnNmb3JtPSJyb3RhdGUoNDAgOCAtMTApIiBmaWxsPSIjOTBhZDgwIi8+PGVsbGlwc2UgY3g9Ii04IiBjeT0iLTMyIiByeD0iOCIgcnk9IjE4IiB0cmFuc2Zvcm09InJvdGF0ZSgtNDAgLTggLTMyKSIgZmlsbD0iIzcwOWI3OSIvPjxlbGxpcHNlIGN4PSI4IiBjeT0iLTI2IiByeD0iOCIgcnk9IjE4IiB0cmFuc2Zvcm09InJvdGF0ZSg0MCA4IC0yNikiIGZpbGw9IiM5MGFkODAiLz48ZWxsaXBzZSBjeD0iLTgiIGN5PSItNDgiIHJ4PSI4IiByeT0iMTgiIHRyYW5zZm9ybT0icm90YXRlKC00MCAtOCAtNDgpIiBmaWxsPSIjNzA5Yjc5Ii8+PGVsbGlwc2UgY3g9IjgiIGN5PSItNDIiIHJ4PSI4IiByeT0iMTgiIHRyYW5zZm9ybT0icm90YXRlKDQwIDggLTQyKSIgZmlsbD0iIzkwYWQ4MCIvPjwvZz48ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSgzNzAgNTI2KSI+PHBhdGggZD0iTTAgNTBWLTY1IiBzdHJva2U9IiM0YzdiNjIiIHN0cm9rZS13aWR0aD0iMiIvPjxlbGxpcHNlIGN4PSItOCIgY3k9IjAiIHJ4PSI4IiByeT0iMTgiIHRyYW5zZm9ybT0icm90YXRlKC00MCAtOCAwKSIgZmlsbD0iIzcwOWI3OSIvPjxlbGxpcHNlIGN4PSI4IiBjeT0iNiIgcng9IjgiIHJ5PSIxOCIgdHJhbnNmb3JtPSJyb3RhdGUoNDAgOCA2KSIgZmlsbD0iIzkwYWQ4MCIvPjxlbGxpcHNlIGN4PSItOCIgY3k9Ii0xNiIgcng9IjgiIHJ5PSIxOCIgdHJhbnNmb3JtPSJyb3RhdGUoLTQwIC04IC0xNikiIGZpbGw9IiM3MDliNzkiLz48ZWxsaXBzZSBjeD0iOCIgY3k9Ii0xMCIgcng9IjgiIHJ5PSIxOCIgdHJhbnNmb3JtPSJyb3RhdGUoNDAgOCAtMTApIiBmaWxsPSIjOTBhZDgwIi8+PGVsbGlwc2UgY3g9Ii04IiBjeT0iLTMyIiByeD0iOCIgcnk9IjE4IiB0cmFuc2Zvcm09InJvdGF0ZSgtNDAgLTggLTMyKSIgZmlsbD0iIzcwOWI3OSIvPjxlbGxpcHNlIGN4PSI4IiBjeT0iLTI2IiByeD0iOCIgcnk9IjE4IiB0cmFuc2Zvcm09InJvdGF0ZSg0MCA4IC0yNikiIGZpbGw9IiM5MGFkODAiLz48ZWxsaXBzZSBjeD0iLTgiIGN5PSItNDgiIHJ4PSI4IiByeT0iMTgiIHRyYW5zZm9ybT0icm90YXRlKC00MCAtOCAtNDgpIiBmaWxsPSIjNzA5Yjc5Ii8+PGVsbGlwc2UgY3g9IjgiIGN5PSItNDIiIHJ4PSI4IiByeT0iMTgiIHRyYW5zZm9ybT0icm90YXRlKDQwIDggLTQyKSIgZmlsbD0iIzkwYWQ4MCIvPjwvZz48ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSgzNTggNTM0KSI+PHBhdGggZD0iTTAgNTBWLTY1IiBzdHJva2U9IiM0YzdiNjIiIHN0cm9rZS13aWR0aD0iMiIvPjxlbGxpcHNlIGN4PSItOCIgY3k9IjAiIHJ4PSI4IiByeT0iMTgiIHRyYW5zZm9ybT0icm90YXRlKC00MCAtOCAwKSIgZmlsbD0iIzcwOWI3OSIvPjxlbGxpcHNlIGN4PSI4IiBjeT0iNiIgcng9IjgiIHJ5PSIxOCIgdHJhbnNmb3JtPSJyb3RhdGUoNDAgOCA2KSIgZmlsbD0iIzkwYWQ4MCIvPjxlbGxpcHNlIGN4PSItOCIgY3k9Ii0xNiIgcng9IjgiIHJ5PSIxOCIgdHJhbnNmb3JtPSJyb3RhdGUoLTQwIC04IC0xNikiIGZpbGw9IiM3MDliNzkiLz48ZWxsaXBzZSBjeD0iOCIgY3k9Ii0xMCIgcng9IjgiIHJ5PSIxOCIgdHJhbnNmb3JtPSJyb3RhdGUoNDAgOCAtMTApIiBmaWxsPSIjOTBhZDgwIi8+PGVsbGlwc2UgY3g9Ii04IiBjeT0iLTMyIiByeD0iOCIgcnk9IjE4IiB0cmFuc2Zvcm09InJvdGF0ZSgtNDAgLTggLTMyKSIgZmlsbD0iIzcwOWI3OSIvPjxlbGxpcHNlIGN4PSI4IiBjeT0iLTI2IiByeD0iOCIgcnk9IjE4IiB0cmFuc2Zvcm09InJvdGF0ZSg0MCA4IC0yNikiIGZpbGw9IiM5MGFkODAiLz48ZWxsaXBzZSBjeD0iLTgiIGN5PSItNDgiIHJ4PSI4IiByeT0iMTgiIHRyYW5zZm9ybT0icm90YXRlKC00MCAtOCAtNDgpIiBmaWxsPSIjNzA5Yjc5Ii8+PGVsbGlwc2UgY3g9IjgiIGN5PSItNDIiIHJ4PSI4IiByeT0iMTgiIHRyYW5zZm9ybT0icm90YXRlKDQwIDggLTQyKSIgZmlsbD0iIzkwYWQ4MCIvPjwvZz48ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSgzMjEgNTA5KSI+PHBhdGggZD0iTTAgNTBWLTY1IiBzdHJva2U9IiM0YzdiNjIiIHN0cm9rZS13aWR0aD0iMiIvPjxlbGxpcHNlIGN4PSItOCIgY3k9IjAiIHJ4PSI4IiByeT0iMTgiIHRyYW5zZm9ybT0icm90YXRlKC00MCAtOCAwKSIgZmlsbD0iIzcwOWI3OSIvPjxlbGxpcHNlIGN4PSI4IiBjeT0iNiIgcng9IjgiIHJ5PSIxOCIgdHJhbnNmb3JtPSJyb3RhdGUoNDAgOCA2KSIgZmlsbD0iIzkwYWQ4MCIvPjxlbGxpcHNlIGN4PSItOCIgY3k9Ii0xNiIgcng9IjgiIHJ5PSIxOCIgdHJhbnNmb3JtPSJyb3RhdGUoLTQwIC04IC0xNikiIGZpbGw9IiM3MDliNzkiLz48ZWxsaXBzZSBjeD0iOCIgY3k9Ii0xMCIgcng9IjgiIHJ5PSIxOCIgdHJhbnNmb3JtPSJyb3RhdGUoNDAgOCAtMTApIiBmaWxsPSIjOTBhZDgwIi8+PGVsbGlwc2UgY3g9Ii04IiBjeT0iLTMyIiByeD0iOCIgcnk9IjE4IiB0cmFuc2Zvcm09InJvdGF0ZSgtNDAgLTggLTMyKSIgZmlsbD0iIzcwOWI3OSIvPjxlbGxpcHNlIGN4PSI4IiBjeT0iLTI2IiByeD0iOCIgcnk9IjE4IiB0cmFuc2Zvcm09InJvdGF0ZSg0MCA4IC0yNikiIGZpbGw9IiM5MGFkODAiLz48ZWxsaXBzZSBjeD0iLTgiIGN5PSItNDgiIHJ4PSI4IiByeT0iMTgiIHRyYW5zZm9ybT0icm90YXRlKC00MCAtOCAtNDgpIiBmaWxsPSIjNzA5Yjc5Ii8+PGVsbGlwc2UgY3g9IjgiIGN5PSItNDIiIHJ4PSI4IiByeT0iMTgiIHRyYW5zZm9ybT0icm90YXRlKDQwIDggLTQyKSIgZmlsbD0iIzkwYWQ4MCIvPjwvZz48dGV4dCB4PSIxODAiIHk9IjQ0IiB0ZXh0LWFuY2hvcj0ibWlkZGxlIiBmb250LWZhbWlseT0iR2VvcmdpYSxzZXJpZiIgZm9udC13ZWlnaHQ9IjcwMCIgZm9udC1zaXplPSIxMyIgbGV0dGVyLXNwYWNpbmc9IjMiIGZpbGw9IiM0MzZlNjIiPlNQUk9VVCBTVEFDSzwvdGV4dD48L3N2Zz4=";
+      function drawGreenhouse() {
+        ctx.save();ctx.fillStyle='#d4dfbf';ctx.fillRect(0,0,W,H);
+        if(greenhouseArt.complete&&greenhouseArt.naturalWidth)ctx.drawImage(greenhouseArt,0,0,W,H);ctx.restore();
+      }
+      function drawRounded(x, y, w, col) {
+        // The same block bounds and clipping widths; only the surface is new.
+        ctx.save();ctx.beginPath();ctx.roundRect(x,y,w,BLOCK_H,BLOCK_R);ctx.clip();
+        const shade=ctx.createLinearGradient(0,y,0,y+BLOCK_H);shade.addColorStop(0,col);shade.addColorStop(1,'#725e4d');ctx.fillStyle=shade;ctx.fillRect(x,y,w,BLOCK_H);
+        ctx.fillStyle=col;ctx.fillRect(x,y+4,w,BLOCK_H-11);ctx.fillStyle='#f1d6a8';ctx.globalAlpha=.5;ctx.fillRect(x,y,w,3);ctx.globalAlpha=1;
+        ctx.fillStyle='#3e6450';ctx.fillRect(x,y+4,w,6);ctx.fillStyle='#709864';ctx.fillRect(x,y+4,w,3);
+        ctx.strokeStyle='#f6d9b655';ctx.lineWidth=1;
+        for(let sx=x+13;sx<x+w-4;sx+=25){ctx.beginPath();ctx.roundRect(sx,y+15,15,17,2);ctx.stroke();ctx.fillStyle='#e1c49b44';ctx.fillRect(sx+3,y+18,2,10);}
+        ctx.fillStyle='#3c513344';ctx.fillRect(x,y+BLOCK_H-4,w,4);ctx.restore();
+      }
+
+      function drawCloud(cx, cy) {
+        ctx.save();ctx.globalAlpha=.5;ctx.fillStyle='#fff5df';
+        ctx.beginPath();ctx.ellipse(cx+20,cy,43,12,0,0,Math.PI*2);ctx.ellipse(cx+10,cy-8,22,14,0,0,Math.PI*2);ctx.ellipse(cx+34,cy-5,24,12,0,0,Math.PI*2);ctx.fill();ctx.restore();
+      }
+
+      function reset() {
+        // Only proceed if we're not already in the process of resetting
+        if (isResetting) return;
+
+        isResetting = true;
+        gameOver = false; // Ensure game over is false before setting up new game
+
+        // Clear existing game state
+        stack = [];
+        slices = [];
+
+        // Set up initial block
+        stack = [{ x: (W * 0.6) / 2, w: W * 0.6, y: 0 }];
+
+        // Reset game variables
+        curX = 0;
+        curW = stack[0].w;
+        speed = 3;
+        dir = 1;
+        score = 0;
+        cam = camTarget = 0;
+        dropping = false;
+        dropY = stack[0].y + BLOCK_H * (DROP_MULT + 1);
+        charFacingRight = true;
+        perfectStreak = 0;
+        lastTime = 0;
+
+        // Set cooldown flags
+        readyToPlay = false;
+        restartCooldown = true;
+
+        // Immediate restart with minimal delay for initialization
+        setTimeout(() => {
+          restartCooldown = false;
+          readyToPlay = true;
+          isResetting = false; // Reset is complete
+
+          if (window.AtomicGuestSDK?.singlePlayer?.actions?.ready) {
+            try {
+              window.AtomicGuestSDK.singlePlayer.actions.ready();
+            } catch (e) {
+              console.warn("AtomicGuestSDK.ready() failed:", e.message || e);
+            }
+          }
+        }, 50); // Reduced from 500ms to 50ms for instant restart
+      }
+
+      function hardReset() {
+        // Prevent multiple resets from happening simultaneously
+        if (isResetting) return;
+
+        isResetting = true;
+        gameOver = false; // Immediately set game over to false
+
+        // Clear all game state
+        stack = [];
+        slices = [];
+        curX = 0;
+        curW = 0;
+        speed = 0;
+        dir = 1;
+        score = 0;
+        cam = 0;
+        camTarget = 0;
+        dropping = false;
+        dropY = 0;
+        dropTargetY = 0;
+        charFacingRight = true;
+        readyToPlay = false;
+        restartCooldown = true;
+
+        // Use a longer timeout before calling reset to ensure clean state
+        setTimeout(() => {
+          // Now call reset to set up the new game
+          isResetting = false; // Allow reset to proceed
+          reset();
+        }, 500);
+      }
+
+      function startDrop() {
+        if (!readyToPlay || restartCooldown || gameOver || dropping || !stack.length || isResetting) return;
+        dropping = true;
+        const top = stack[stack.length - 1];
+        dropTargetY = top.y + BLOCK_H;
+        dropY = top.y + BLOCK_H * (DROP_MULT + 1);
+      }
+
+      function finishDrop() {
+        if (isResetting) return; // Don't finish drop during reset
+
+        const top = stack[stack.length - 1];
+        const minX = Math.max(top.x, curX);
+        const maxX = Math.min(top.x + top.w, curX + curW);
+        const ov = Math.max(0, maxX - minX);
+
+        if (!ov) {
+          if (!gameOver) {
+            // Only trigger game over once
+            gameOver = true;
+            if (window.AtomicGuestSDK?.singlePlayer?.actions?.gameOver) {
+              try {
+                window.AtomicGuestSDK.singlePlayer.actions.gameOver({ score });
+              } catch (e) {
+                console.warn("AtomicGuestSDK.gameOver() failed:", e.message || e);
+              }
+            }
+            // Automatically restart the game after a brief delay
+            setTimeout(() => {
+              hardReset();
+            }, 1000); // 1 second delay to show final score before restart
+          }
+          return;
+        }
+
+        const offset = Math.abs((curX + curW / 2) - (top.x + top.w / 2));
+        const isPerfect = offset <= PERFECT_THRESHOLD;
+
+        let placedX, placedW;
+        if (isPerfect) {
+          placedX = top.x;
+          placedW = top.w;
+          perfectStreak++;
+        } else {
+          perfectStreak = 0;
+          const leftOH = curX < top.x ? top.x - curX : 0;
+          const rightOH = curX + curW > top.x + top.w ? curX + curW - (top.x + top.w) : 0;
+          if (leftOH) slices.push({ x: curX, y: dropTargetY, w: leftOH, vx: -4, vy: 0 });
+          if (rightOH) slices.push({ x: curX + curW - rightOH, y: dropTargetY, w: rightOH, vx: 4, vy: 0 });
+          placedX = minX;
+          placedW = ov;
+        }
+
+        if (isPerfect && perfectStreak >= 3) {
+          placedW = Math.min(placedW + 4, W * 0.6);
+          placedX = placedX - 2;
+        }
+
+        stack.push({ x: placedX, w: placedW, y: dropTargetY });
+
+        if (window.AtomicGuestSDK?.singlePlayer?.actions?.hapticFeedback) {
+          try {
+            window.AtomicGuestSDK.singlePlayer.actions.hapticFeedback();
+          } catch (e) {
+            console.warn("AtomicGuestSDK.hapticFeedback() failed:", e.message || e);
+          }
+        }
+
+        score += isPerfect ? 1 + perfectStreak : 1;
+        const baseSpeed = 3 + score * 0.5;
+        const nextSpeed = baseSpeed * (0.85 + Math.random() * 0.3);
+        speed = nextSpeed;
+        dir = Math.random() < 0.5 ? 1 : -1;
+        curX = dir === 1 ? 0 : W - placedW;
+        curW = placedW;
+
+        if (score > 0 && score % 10 === 0) {
+          speed *= 1.15;
+        }
+        dropY = dropTargetY + BLOCK_H * (DROP_MULT + 1);
+        const screenY = worldToScreen(dropTargetY);
+        if (screenY <= H / 2) camTarget = dropTargetY - (H / 2 - BLOCK_H / 2);
+        dropping = false;
+        charFacingRight = !charFacingRight;
+      }
+
+      cvs.addEventListener("pointerdown", startDrop);
+
+      (function loop(timestamp) {
+        if (!lastTime) lastTime = timestamp;
+        const dt60 = Math.min((timestamp - lastTime) / 16.667, 3);
+        lastTime = timestamp;
+
+        drawGreenhouse();
+        clouds.forEach((c) => {
+          const sy = worldToScreen(c.y);
+          if (sy > -40 && sy < H + 40) drawCloud(c.x, sy);
+        });
+        const baseY = worldToScreen(0);
+        ctx.fillStyle = groundPat;
+        ctx.fillRect(0, baseY + BLOCK_H, W, H);
+        cam += (camTarget - cam) * (1 - Math.pow(0.95, dt60));
+
+        if (!dropping && !gameOver && !isResetting && stack.length) {
+          curX += speed * dir * dt60;
+          if (curX < 0 || curX + curW > W) { dir *= -1; curX = Math.max(0, Math.min(curX, W - curW)); }
+        }
+
+        stack.forEach((b, i) => drawRounded(b.x, worldToScreen(b.y), b.w, COLORS[i % COLORS.length]));
+
+        if (dropping && !isResetting) {
+          dropY = Math.max(dropTargetY, dropY - 8 * dt60);
+          if (dropY <= dropTargetY) { dropY = dropTargetY; finishDrop(); }
+        }
+
+        if (!gameOver && !isResetting && stack.length) {
+          const wy = dropping ? dropY : stack[stack.length - 1].y + BLOCK_H * (DROP_MULT + 1);
+          drawRounded(curX, worldToScreen(wy), curW, COLORS[stack.length % COLORS.length]);
+        }
+
+        slices = slices.filter((p) => {
+          p.vy += 0.5 * dt60;
+          p.y += p.vy * dt60;
+          p.x += p.vx * dt60;
+          const sy = worldToScreen(p.y);
+          drawRounded(p.x, sy, p.w, COLORS[(stack.length - 1) % COLORS.length]);
+          return sy < H && p.x + p.w > 0 && p.x < W;
+        });
+
+        if (stack.length > 1 && builderImg.complete && builderImg.naturalWidth > 0) {
+          const tgt = stack[stack.length - 2];
+          const spriteSize = 64;
+          const bx = tgt.x + tgt.w / 2 - spriteSize / 2;
+          const by = worldToScreen(tgt.y) - spriteSize;
+          ctx.save();
+          if (!charFacingRight) {
+            ctx.translate(bx + spriteSize, 0);
+            ctx.scale(-1, 1);
+            ctx.translate(-bx, 0);
+          }
+          ctx.drawImage(builderImg, bx, by, spriteSize, spriteSize);
+          ctx.restore();
+        }
+
+        ctx.fillStyle = "#3c695b";
+        ctx.font = "bold 18px Georgia";
+        ctx.textAlign = "center";
+        ctx.fillText(`Score: ${score}`, W / 2, H * 0.15);
+
+        if (perfectStreak >= 2) {
+          ctx.fillStyle = "#d4a04a";
+          ctx.font = "bold 14px Georgia";
+          ctx.fillText(`${perfectStreak}× PERFECT`, W / 2, H * 0.15 + 22);
+        }
+
+        requestAnimationFrame(loop);
+      })(performance.now());
+
+      // Initial game setup
+      setTimeout(() => {
+        reset();
+      }, 100);
+
+      if (window.AtomicGuestSDK?.on) {
+        try {
+          window.AtomicGuestSDK.on("play_again", () => {
+            // Only restart if not already in the process of resetting
+            if (!isResetting) {
+              hardReset();
+            }
+          });
+        } catch (e) {
+          console.warn("Failed to setup play_again listener:", e.message || e);
+        }
+
+        try {
+          window.AtomicGuestSDK.on("toggle_mute", (data) => {
+            const isMuted = data.isMuted;
+            console.log("Muted?", isMuted);
+          });
+        } catch (e) {
+          console.warn("Failed to setup toggle_mute listener:", e.message || e);
+        }
+      }
+    </script>
+  </body>
+</html>
