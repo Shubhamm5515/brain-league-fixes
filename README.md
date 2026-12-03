@@ -12,7 +12,7 @@ Fixed games for Brain League review. Each folder contains the edited game files.
 | willow-archery | Fixed | Frame-rate independent arrow physics, progressive difficulty (faster spawns + bird speed), SDK start signal |
 | number-garden | Fixed | Removed start button (auto-start), canvas clear fix, progressive difficulty (larger numbers), SDK start signal |
 | orchard-slice | Fixed | SDK start signal |
-| number-pop | Fixed | SDK start signal |
+| number-pop | Fixed | SDK start signal, progressive difficulty (faster enemies in level 4), score/lives HUD |
 
 ## Structure
 
