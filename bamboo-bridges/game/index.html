@@ -1,0 +1,918 @@
+<!doctype html><script>(function() {
+  if (window.__atomicRuntimeNetworkGuardInstalled) return;
+  window.__atomicRuntimeNetworkGuardInstalled = true;
+
+  // Older SDK bundles accept any window message. A sibling game can hold a
+  // WindowProxy even though the browser forbids reading its DOM. Filter real
+  // cross-window messages before those SDK listeners run; only this game's
+  // parent may supply host events. Keep self-posted library messages working.
+  // Native WebViews are top-level and inject their own source-less messages.
+  if (window.top !== window && typeof window.addEventListener === 'function') {
+    window.addEventListener('message', function(event) {
+      if (event.source && event.source !== window.parent && event.source !== window) {
+        event.stopImmediatePropagation();
+      }
+    }, true);
+  }
+
+  const allowExternalHosts = false;
+
+  const esmShUnscopedPackages = ["phaser","three","pixi","pixijs","playcanvas","cannon-es","cannon","crashcat"];
+  const esmShScopedPrefixes = ["@babylonjs/"];
+
+  const allowedHostPatterns = [
+    /(^|\.)vercel-storage\.com$/i,
+    /(^|\.)vercel\.storage$/i,
+    /^cdn\.jsdelivr\.net$/i,
+    /^cdn\.babylonjs\.com$/i,
+    /^esm\.sh$/i,
+    /^raw\.githack\.com$/i,
+    /^cdn\.statically\.io$/i,
+    /^cdnjs\.cloudflare\.com$/i,
+    /^fonts\.googleapis\.com$/i,
+    /^fonts\.gstatic\.com$/i,
+  ];
+
+  function isAllowedDictionaryPath(pathname) {
+    return /(?:words?[_-]?alpha|wordlist|dictionary|enable1|word\s*list).*\.txt$/i.test(pathname);
+  }
+
+  function isAllowedJsdelivrPath(pathname) {
+    if (new RegExp("^\\/npm\\/(?:phaser(?:@|\\/|$)|three(?:@|\\/|$)|pixi(?:js)?(?:@|\\/|$)|@babylonjs\\/|playcanvas(?:@|\\/|$)|cannon-es(?:@|\\/|$)|cannon(?:@|\\/|$)|crashcat(?:@|\\/|$))", 'i').test(pathname)) {
+      return true;
+    }
+
+    if (/^\/gh\//i.test(pathname)) {
+      return isAllowedDictionaryPath(pathname);
+    }
+
+    return false;
+  }
+
+  function isAllowedBabylonjsCdnPath(pathname) {
+    if (pathname.includes('..')) return false;
+    return new RegExp("^\\/(?:babylon(?:[-\\d.]+)?(?:\\.(?:max|min|lite))?\\.js|loaders\\/babylonjs\\.loaders(?:\\.min)?\\.js|(?:gui|materialsLibrary|serializers|postProcessLibrary|proceduralTexturesLibrary)\\/[^/?#]+\\.js)$", 'i').test(pathname);
+  }
+
+  function isAllowedEsmShPath(pathname) {
+    if (pathname.includes('..')) return false;
+
+    const scoped = pathname.match(/^\/(@[^/@]+)\/([^/@]+)(?:@([^/?#]+))?(?:\/(.*))?$/);
+    const pkg = scoped
+      ? (scoped[1] + '/' + scoped[2]).toLowerCase()
+      : (pathname.match(/^\/([^/@]+)(?:@([^/?#]+))?(?:\/(.*))?$/) || [])[1]?.trim().toLowerCase();
+
+    if (!pkg) return false;
+    if (esmShUnscopedPackages.indexOf(pkg) !== -1) return true;
+    return esmShScopedPrefixes.some(function(prefix) { return pkg.indexOf(prefix) === 0; });
+  }
+
+  function resolveUrl(target) {
+    try {
+      return new URL(String(target), document.baseURI || window.location.href);
+    } catch (_error) {
+      return null;
+    }
+  }
+
+  function isAllowedTarget(target) {
+    const raw = String(target || '').trim();
+    if (!raw) return true;
+    if (raw.startsWith('data:') || raw.startsWith('blob:')) return true;
+
+    const resolved = resolveUrl(raw);
+    if (!resolved) return false;
+
+
+    // Everything below is the CDN allowlist, which is what a signalling socket
+    // trips. A desktop-only game is past it.
+    if (allowExternalHosts) return true;
+
+    if (resolved.origin === window.location.origin) return true;
+    if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') return false;
+    if (!allowedHostPatterns.some((pattern) => pattern.test(resolved.hostname))) return false;
+
+    if (resolved.hostname === 'cdn.jsdelivr.net') {
+      return isAllowedJsdelivrPath(resolved.pathname);
+    }
+
+    if (resolved.hostname === 'cdn.babylonjs.com') {
+      return isAllowedBabylonjsCdnPath(resolved.pathname);
+    }
+
+    if (resolved.hostname === 'esm.sh') {
+      return isAllowedEsmShPath(resolved.pathname);
+    }
+
+    if (resolved.hostname === 'raw.githack.com' || resolved.hostname === 'cdn.statically.io') {
+      return isAllowedDictionaryPath(resolved.pathname);
+    }
+
+    if (resolved.hostname === 'cdnjs.cloudflare.com') {
+      return /^\/ajax\/libs\//i.test(resolved.pathname);
+    }
+
+    return true;
+  }
+
+  function blockedError(kind, target) {
+    const message = '[AtomicSecurity] Blocked ' + kind + ' request to ' + target;
+    try {
+      console.warn(message);
+    } catch (_error) {}
+    return new Error(message);
+  }
+
+  const originalFetch = window.fetch;
+  if (typeof originalFetch === 'function') {
+    window.fetch = function(input) {
+      const target =
+        typeof input === 'string'
+          ? input
+          : input && typeof input.url === 'string'
+            ? input.url
+            : String(input || '');
+
+      if (!isAllowedTarget(target)) {
+        return Promise.reject(blockedError('fetch', target));
+      }
+
+      return originalFetch.apply(this, arguments);
+    };
+  }
+
+  if (window.XMLHttpRequest && window.XMLHttpRequest.prototype) {
+    const originalOpen = window.XMLHttpRequest.prototype.open;
+    window.XMLHttpRequest.prototype.open = function(method, url) {
+      if (!isAllowedTarget(url)) {
+        throw blockedError('XMLHttpRequest', url);
+      }
+      return originalOpen.apply(this, arguments);
+    };
+  }
+
+  if (navigator && typeof navigator.sendBeacon === 'function') {
+    const originalSendBeacon = navigator.sendBeacon.bind(navigator);
+    navigator.sendBeacon = function(url, data) {
+      if (!isAllowedTarget(url)) {
+        blockedError('sendBeacon', url);
+        return false;
+      }
+      return originalSendBeacon(url, data);
+    };
+  }
+
+  if (window.WebSocket) {
+    const OriginalWebSocket = window.WebSocket;
+    window.WebSocket = function(url, protocols) {
+      if (!isAllowedTarget(url)) {
+        throw blockedError('WebSocket', url);
+      }
+      return protocols === undefined ? new OriginalWebSocket(url) : new OriginalWebSocket(url, protocols);
+    };
+    window.WebSocket.prototype = OriginalWebSocket.prototype;
+    window.WebSocket.CONNECTING = OriginalWebSocket.CONNECTING;
+    window.WebSocket.OPEN = OriginalWebSocket.OPEN;
+    window.WebSocket.CLOSING = OriginalWebSocket.CLOSING;
+    window.WebSocket.CLOSED = OriginalWebSocket.CLOSED;
+  }
+
+  if (window.EventSource) {
+    const OriginalEventSource = window.EventSource;
+    window.EventSource = function(url, config) {
+      if (!isAllowedTarget(url)) {
+        throw blockedError('EventSource', url);
+      }
+      return config === undefined ? new OriginalEventSource(url) : new OriginalEventSource(url, config);
+    };
+    window.EventSource.prototype = OriginalEventSource.prototype;
+  }
+})();</script><script>window.PLAYROOM_SKIN={"name": "Bamboo Bridges", "aliases": ["BRIDGE  BOT", "BRIDGE BOT"], "backdrop": true, "material": "panels", "lightUI": true, "pattern": "canyon", "slug": "bridge-bot", "palette": ["#1d3934", "#4e745e", "#d59e60", "#d5cb7e", "#e6ecda"]};</script><script>/* Rendering only: decorative materials, painted backdrops, and display titles. */
+(()=>{
+'use strict';const cfg=window.PLAYROOM_SKIN,images={},native={};if(!cfg)return;
+for(const [key,path] of Object.entries({dark:'scene-dark.svg',light:'scene-light.svg',hero:'hero.png'})){const im=new Image();im.src='assets/'+path;images[key]=im}
+const esc=s=>s.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+const aliases=[...new Set(cfg.aliases)].filter(s=>s&&s.length>3&&!/^\d+$/.test(s));
+function rename(value){if(typeof value!=='string'||value.toLowerCase().includes(cfg.name.toLowerCase()))return value;for(const old of aliases){const re=new RegExp(esc(old),'gi');if(re.test(value))return value.replace(re,cfg.name)}const normalized=value.toLowerCase().replace(/[^a-z0-9]/g,'');if(aliases.some(old=>normalized===old.toLowerCase().replace(/[^a-z0-9]/g,'')))return cfg.name;return value}
+function luminance(c){if(typeof c!=='string')return .1;let m=c.match(/^#([0-9a-f]{6})$/i);if(m)return parseInt(m[1].slice(0,2),16)*.00083+parseInt(m[1].slice(2,4),16)*.0028+parseInt(m[1].slice(4),16)*.00028;let rgb=c.match(/rgba?\(([^)]+)\)/);if(rgb){const x=rgb[1].split(',').map(Number);return (x[0]*.2126+x[1]*.7152+x[2]*.0722)/255}return c==='white'?1:0}
+const proto=CanvasRenderingContext2D.prototype;for(const k of ['fillRect','fillText','strokeText','drawImage'])native[k]=proto[k];
+proto.fillRect=function(x,y,w,h){native.fillRect.apply(this,arguments);const canvas=this.canvas;
+ if(['piano-dash-4x','piano-rush-4','pingpong'].includes(cfg.slug)&&canvas.isConnected&&w>8&&h>20&&w<canvas.width*.6&&h<canvas.height*.7){this.save();this.strokeStyle=cfg.palette[3];this.lineWidth=2;this.strokeRect(x+3,y+3,Math.max(1,w-6),Math.max(1,h-6));if(w>35){this.fillStyle=cfg.palette[4];this.globalAlpha=.25;native.fillRect.call(this,x+8,y+8,Math.max(1,w-16),4)}this.restore();}
+
+ if(false&&cfg.backdrop!==false&&canvas.isConnected&&canvas.width>200&&canvas.height>280&&Math.abs(w)>=canvas.width*.94&&Math.abs(h)>=canvas.height*.94&&x<=1&&y<=1&&this.globalAlpha>.98&&!(typeof this.fillStyle==='string'&&/rgba\([^)]*,\s*0\./.test(this.fillStyle))){
+  const im=images[(typeof this.fillStyle!=='string'?cfg.lightUI:luminance(this.fillStyle)>.6)?'light':'dark'];if(im.complete&&im.naturalWidth){this.save();this.globalAlpha=.48;native.drawImage.call(this,im,x,y,w,h);this.restore()}
+ }
+};
+for(const k of ['fillText','strokeText'])proto[k]=function(value,x,y,max){const renamed=rename(value);if(renamed!==value){const old=this.font;const width=this.measureText(renamed).width;const available=max||this.canvas.width*.9;if(width>available)this.font=this.font.replace(/([\d.]+)px/,(m,n)=>(Number(n)*available/width)+'px');const result=max===undefined?native[k].call(this,renamed,x,y):native[k].call(this,renamed,x,y,max);this.font=old;return result}return native[k].apply(this,arguments)};
+let material;const textureCache=new WeakMap();
+window.PlayroomSkin={
+ images,
+ texture(Ctor){if(textureCache.has(Ctor))return textureCache.get(Ctor);const value=new Ctor(this.material());value.needsUpdate=true;textureCache.set(Ctor,value);return value},
+ paint(ctx,x,y,w,h,kind='hero'){const im=images[kind];if(im?.complete&&im.naturalWidth){ctx.save();native.drawImage.call(ctx,im,x,y,w,h);ctx.restore()}},
+ material(){if(material)return material;material=document.createElement('canvas');material.width=128;material.height=128;const c=material.getContext('2d');c.fillStyle='#ffffff';native.fillRect.call(c,0,0,128,128);c.strokeStyle='#d5d5d5';c.lineWidth=2;
+if(cfg.material==='windows'){for(let y=8;y<128;y+=40)for(let x=9;x<128;x+=32){c.fillStyle='#c3c3c3';native.fillRect.call(c,x,y,20,27);c.fillStyle='#efefef';native.fillRect.call(c,x+2,y+2,16,8)}}
+else if(cfg.material==='grain'){for(let y=6;y<128;y+=11){c.beginPath();c.moveTo(0,y);c.bezierCurveTo(35,y-7,65,y+8,128,y);c.stroke()}}
+else if(cfg.material==='ceramic'){for(let y=0;y<128;y+=32)for(let x=0;x<128;x+=32){c.strokeRect(x+2,y+2,28,28);c.fillStyle='#eeeeee';native.fillRect.call(c,x+5,y+5,22,3)}}
+else{c.strokeRect(4,4,120,120);c.strokeRect(12,12,104,104);c.fillStyle='#e2e2e2';native.fillRect.call(c,54,0,20,128)}return material},
+};
+let pending=false;
+function refresh(){pending=false;const walk=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT,{acceptNode(n){return n.parentElement&&!n.parentElement.closest('script,style,code,pre,input,textarea')?NodeFilter.FILTER_ACCEPT:NodeFilter.FILTER_REJECT}});let n;while(n=walk.nextNode()){const next=rename(n.nodeValue);if(next!==n.nodeValue)n.nodeValue=next}}
+function ready(){document.title=cfg.name;refresh();new MutationObserver(()=>{if(!pending){pending=true;requestAnimationFrame(refresh)}}).observe(document.body,{subtree:true,childList:true,characterData:true});}
+if(document.readyState==='loading')addEventListener('DOMContentLoaded',ready,{once:true});else ready();
+})();
+</script>
+
+<html lang="en">
+  <head>
+<script src="../runtime/guest.js" data-game-id="5003-bamboo-bridges" data-ready="load"></script>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>Bamboo Bridges</title>
+    
+    <style>
+      /* 
+         Vô hiệu hóa chọn văn bản, callout menu trên iOS, 
+         và xóa “chớp xanh” khi nhấn (tap highlight) 
+      */
+      html,
+      body,
+      * {
+        margin: 0;
+        padding: 0;
+        -webkit-user-select: none;
+        -moz-user-select: none;
+        -ms-user-select: none;
+        user-select: none;
+        -webkit-touch-callout: none;
+        -webkit-tap-highlight-color: transparent;
+      }
+
+      html, body { width: 100%; height: 100%; overflow: hidden; }
+      body {
+        font-family: Georgia, "Times New Roman", serif;
+        cursor: pointer;
+        background: #071a1c url("assets/kyoto-rainwalk-clear.jpg") center / cover no-repeat;
+      }
+      .container { position: relative; width: 100%; height: 100%; overflow: hidden; }
+      #game { position: absolute; inset: 0; z-index: 1; }
+      #score {
+        position: absolute;
+        z-index: 4;
+        top: max(46px, calc(env(safe-area-inset-top) + 28px));
+        left: 50%;
+        transform: translateX(-50%);
+        color: #f3e9cb;
+        min-width: 80px;
+        text-align: center;
+        font-size: 2.65rem;
+        line-height: 1;
+        font-weight: 700;
+        letter-spacing: -.04em;
+        text-shadow: 0 2px 12px rgba(0,0,0,.55);
+      }
+      #introduction {
+        position: absolute;
+        z-index: 4;
+        left: 50%;
+        bottom: max(17%, calc(env(safe-area-inset-bottom) + 98px));
+        transform: translateX(-50%);
+        width: min(260px, 72vw);
+        color: rgba(239,235,213,.88);
+        font: 600 .78rem/1.35 ui-sans-serif, system-ui, sans-serif;
+        letter-spacing: .08em;
+        text-align: center;
+        text-transform: uppercase;
+        transition: opacity .45s ease;
+        text-shadow: 0 2px 12px rgba(0,0,0,.7);
+      }
+      #perfect {
+        position: absolute;
+        z-index: 4;
+        top: max(108px, calc(env(safe-area-inset-top) + 88px));
+        left: 50%;
+        transform: translateX(-50%);
+        color: #f4cf82;
+        font: 700 .72rem/1 ui-sans-serif, system-ui, sans-serif;
+        letter-spacing: .18em;
+        white-space: nowrap;
+        opacity: 0;
+        transition: opacity .24s ease;
+        text-shadow: 0 2px 14px rgba(0,0,0,.65);
+      }
+    </style>
+  <style id="playroom-art-style">:root{--playroom-ink:#071a1c;--playroom-accent:#ca6840;--playroom-gold:#e9c77e}button:focus-visible{outline:3px solid #e9c77e;outline-offset:3px}</style><script>/* Explicit artwork calls from each game's real draw functions; no interception. */
+(()=>{const images={};for(const [key,name] of Object.entries({scene:"kyoto-rainwalk-clear.jpg",hero:"rainwalk-robot.png",platform:"rainwalk-pier.png"})){const im=new Image();im.src='assets/'+name;im.addEventListener('load',()=>window.dispatchEvent(new Event('resize')),{once:true});images[key]=im;}
+const textures=new WeakMap();window.NewArt={images,texture(Ctor,key="material"){let cache=textures.get(Ctor);if(!cache){cache={};textures.set(Ctor,cache)}if(cache[key])return cache[key];const canvas=document.createElement("canvas");canvas.width=canvas.height=256;const c=canvas.getContext("2d");c.fillStyle="#fff";c.fillRect(0,0,256,256);const t=new Ctor(canvas),im=images[key];const draw=()=>{c.drawImage(im,0,0,256,256);t.needsUpdate=true};if(im?.complete&&im.naturalWidth)draw();else im?.addEventListener("load",draw,{once:true});cache[key]=t;return t;},phaser(scene,w,h){const im=images.scene;const draw=()=>{if(!scene.sys||!scene.sys.displayList)return;if(!scene.textures.exists("v4-scene"))scene.textures.addImage("v4-scene",im);scene.add.image(w/2,h/2,"v4-scene").setDisplaySize(w,h).setDepth(-900)};if(im?.complete&&im.naturalWidth)draw();else im?.addEventListener("load",draw,{once:true});},image(c,key,x,y,w,h){const im=images[key];if(im?.complete&&im.naturalWidth)c.drawImage(im,x,y,w,h)},bg(c,w,h){c.save();c.globalAlpha=1;const im=images.scene;if(im?.complete&&im.naturalWidth){const scale=Math.max(w/im.naturalWidth,h/im.naturalHeight),sw=w/scale,sh=h/scale;c.drawImage(im,(im.naturalWidth-sw)/2,(im.naturalHeight-sh)/2,sw,sh,0,0,w,h)}c.restore()}};})();
+</script></head>
+  <body>
+    <div class="container">
+      <div id="score">0</div>
+      <canvas id="game" width="375" height="375"></canvas>
+      <div id="introduction">Hold down to stretch out a stick</div>
+      <div id="perfect">DOUBLE SCORE</div>
+    </div>
+
+    <audio id="background-music" loop>
+      <source
+        src="https://lqy3lriiybxcejon.public.blob.vercel-storage.com/89lCWxK0BMXd/bridgebot-TyWkKRXjP6mdgCvQUM1E8gRqnjd7Kk.mpeg?VwL0"
+        type="audio/mpeg"
+      />
+      Trình duyệt của bạn không hỗ trợ thẻ audio.
+    </audio>
+
+    <script>
+      document.addEventListener("DOMContentLoaded", function () {
+        const backgroundMusic = document.getElementById("background-music");
+        console.log("Background music element:", backgroundMusic);
+
+        let isMuted = false;
+        let phase = "waiting";
+        let lastTimestamp;
+        let CharacterX;
+        let CharacterY;
+        let sceneOffset;
+        let GamePlatform = [];
+        let bridges = [];
+        let tree = [];
+        let score = 0;
+        let perfectStreak = 0;
+
+        // Giới hạn thời gian kéo dài stick
+        let maxStretchingTime = 2000;
+        let stretchingTime = 0;
+
+        const canvasWidth = 375;
+        const canvasHeight = 375;
+        const GamePlatformHeight = 100;
+        const CharacterDistanceEdge = 10;
+        const paddingX = 100;
+        const perfectAreaSize = 10;
+        const backgroundSpeedMultiplier = 0.2;
+        const hill1BaseHight = 100;
+        const hill1Amplitude = 10;
+        const hill1Stretch = 1;
+        const hill2BaseHight = 70;
+        const hill2Amplitude = 20;
+        const hill2Stretch = 0.5;
+        const stretchingSpeed = 4;
+        const turningSpeed = 4;
+        const walkingSpeed = 4;
+        const transitioningSpeed = 2;
+        const fallingSpeed = 1;
+        const CharacterWidth = 17;
+        const CharacterHeight = 30;
+
+        const canvas = document.getElementById("game");
+        canvas.width = window.innerWidth;
+        canvas.height = window.innerHeight;
+        const ctx = canvas.getContext("2d");
+
+        const introductionElement = document.getElementById("introduction");
+        const perfectElement = document.getElementById("perfect");
+        const scoreElement = document.getElementById("score");
+
+        Array.prototype.last = function () {
+          return this[this.length - 1];
+        };
+
+        Math.sinus = function (degree) {
+          return Math.sin((degree / 180) * Math.PI);
+        };
+
+        function resetGame() {
+          backgroundMusic.pause();
+          backgroundMusic.currentTime = 0;
+
+          phase = "waiting";
+          lastTimestamp = undefined;
+          stretchingTime = 0;
+          sceneOffset = 0;
+          score = 0;
+          perfectStreak = 0;
+          introductionElement.style.opacity = 1;
+          perfectElement.style.opacity = 0;
+          scoreElement.innerText = score;
+
+          // Khởi tạo platform
+          GamePlatform = [{ x: 50, w: 50 }];
+          generatePlatform();
+          generatePlatform();
+          generatePlatform();
+          generatePlatform();
+
+          // Khởi tạo stick
+          bridges = [{ x: GamePlatform[0].x + GamePlatform[0].w, length: 0, rotation: 0 }];
+
+          // Khởi tạo “cây” (toà nhà)
+          tree = [];
+          generateTree();
+          generateTree();
+          generateTree();
+          generateTree();
+          generateTree();
+          generateTree();
+          generateTree();
+          generateTree();
+          generateTree();
+          generateTree();
+
+          CharacterX = GamePlatform[0].x + GamePlatform[0].w - CharacterDistanceEdge;
+          CharacterY = 0;
+          draw();
+
+          if (!isMuted) {
+            backgroundMusic.play().catch((error) => {
+              console.error("Không thể phát nhạc:", error);
+            });
+          }
+
+          window.AtomicGuestSDK.singlePlayer.actions.ready();
+        }
+
+        window.AtomicGuestSDK.on("play_again", () => {
+          resetGame();
+        });
+
+        window.AtomicGuestSDK.on("toggle_mute", (data) => {
+          console.log("Mute status updated:", data.isMuted);
+          isMuted = data.isMuted;
+
+          if (isMuted) {
+            backgroundMusic.pause();
+          } else {
+            playBackgroundMusic();
+          }
+        });
+
+        function playBackgroundMusic() {
+          if (!isMuted) {
+            backgroundMusic.play().catch((error) => {
+              console.error("Không thể phát nhạc:", error);
+            });
+          }
+        }
+
+        // Tạo cây (toà nhà)
+        function generateTree() {
+          const minimumGap = 50;
+          const maximumGap = 170;
+
+          const lastTree = tree[tree.length - 1];
+          let furthestX = lastTree ? lastTree.x : 0;
+
+          const x = furthestX + minimumGap + Math.floor(Math.random() * (maximumGap - minimumGap));
+          const treeColors = ["#568436", "#4a994d", "#78e61c"];
+          const color = treeColors[Math.floor(Math.random() * 3)];
+          tree.push({ x, color });
+        }
+
+        // Tạo platform — difficulty scales with score
+        function generatePlatform() {
+          const tier = Math.min(Math.floor(score / 5), 6);
+          const minimumGap = 40 + tier * 10;
+          const maximumGap = 200 + tier * 15;
+          const minimumWidth = Math.max(20, 42 - tier * 3);
+          const maximumWidth = Math.max(35, 105 - tier * 10);
+
+          const lastPlatform = GamePlatform[GamePlatform.length - 1];
+          let furthestX = lastPlatform.x + lastPlatform.w;
+
+          const x = furthestX + minimumGap + Math.floor(Math.random() * (maximumGap - minimumGap));
+          const w = minimumWidth + Math.floor(Math.random() * (maximumWidth - minimumWidth));
+
+          const p = { x, w };
+          if (score >= 25) {
+            p.moving = true;
+            p.baseX = x;
+            p.moveSpeed = 0.4 + Math.random() * 0.4;
+            p.moveRange = 15 + Math.random() * 20;
+            p.movePhase = Math.random() * Math.PI * 2;
+          }
+          GamePlatform.push(p);
+        }
+
+        resetGame();
+
+        // Sự kiện bàn phím (dành cho desktop)
+        window.addEventListener("keydown", function (event) {
+          if (event.key === " ") {
+            event.preventDefault();
+            resetGame();
+            return;
+          }
+        });
+
+        // Sự kiện chuột (desktop)
+        window.addEventListener("mousedown", function (event) {
+          event.preventDefault();
+          if (phase === "waiting") {
+            lastTimestamp = undefined;
+            stretchingTime = 0;
+            introductionElement.style.opacity = 0;
+            phase = "stretching";
+            playBackgroundMusic();
+            window.AtomicGuestSDK.singlePlayer.actions.hapticFeedback();
+          }
+        });
+
+        window.addEventListener("mouseup", function (event) {
+          event.preventDefault();
+          if (phase === "stretching") {
+            phase = "turning";
+            if (!isMuted) {
+              playBackgroundMusic();
+            }
+          }
+        });
+
+        // Sự kiện chạm (mobile)
+        window.addEventListener("touchstart", function (event) {
+          event.preventDefault();
+          if (phase === "waiting") {
+            lastTimestamp = undefined;
+            stretchingTime = 0;
+            introductionElement.style.opacity = 0;
+            phase = "stretching";
+            playBackgroundMusic();
+            window.AtomicGuestSDK.singlePlayer.actions.hapticFeedback();
+          }
+        });
+
+        window.addEventListener("touchend", function (event) {
+          event.preventDefault();
+          if (phase === "stretching") {
+            phase = "turning";
+            if (!isMuted) {
+              playBackgroundMusic();
+            }
+          }
+        });
+
+        // Nhấp chuột vào màn hình (giúp phát nhạc trong một số trường hợp)
+        document.addEventListener("click", function () {
+          if (!isMuted) {
+            playBackgroundMusic();
+          }
+        });
+
+        // Xử lý thay đổi kích thước cửa sổ
+        window.addEventListener("resize", function () {
+          canvas.width = window.innerWidth;
+          canvas.height = window.innerHeight;
+          draw();
+        });
+
+        // Bắt đầu vòng lặp animation
+        window.requestAnimationFrame(animate);
+
+window.AtomicGuestSDK.registerProgressProbe(() => ({playing: !!(phase === 'waiting' || phase === 'stretching'), controlling: !!(phase === 'stretching' && stretchingTime < maxStretchingTime), score: score}));
+        function animate(timestamp) {
+          if (!lastTimestamp) {
+            lastTimestamp = timestamp;
+            window.requestAnimationFrame(animate);
+            return;
+          }
+
+          if (phase === "waiting" || phase === "stretching") {
+            const t = timestamp / 1000;
+            GamePlatform.forEach(p => {
+              if (p.moving) p.x = p.baseX + Math.sin(t * p.moveSpeed * Math.PI * 2 + p.movePhase) * p.moveRange;
+            });
+          }
+
+          switch (phase) {
+            case "waiting":
+              break;
+            case "stretching": {
+              // Tính thời gian đã trôi qua
+              stretchingTime += timestamp - lastTimestamp;
+              // Giới hạn kéo stick
+              if (stretchingTime < maxStretchingTime) {
+                bridges.last().length += (timestamp - lastTimestamp) / stretchingSpeed;
+window.AtomicGuestSDK.progressAction();
+              } else {
+                phase = "turning";
+              }
+              break;
+            }
+            case "turning": {
+              bridges.last().rotation += (timestamp - lastTimestamp) / turningSpeed;
+
+              if (bridges.last().rotation > 90) {
+                bridges.last().rotation = 90;
+
+                const [nextPlatform, perfectHit] = thePlatformTheStickHits();
+                if (nextPlatform) {
+                  if (perfectHit) {
+                    perfectStreak++;
+                    score += 1 + perfectStreak;
+                    perfectElement.innerText = perfectStreak > 1 ? perfectStreak + "× COMBO" : "PERFECT";
+                    perfectElement.style.opacity = 1;
+                    setTimeout(() => (perfectElement.style.opacity = 0), 1000);
+                  } else {
+                    perfectStreak = 0;
+                    score += 1;
+                  }
+                  scoreElement.innerText = score;
+                  generatePlatform();
+                  generateTree();
+                  generateTree();
+                }
+                phase = "walking";
+              }
+              break;
+            }
+            case "walking": {
+              CharacterX += (timestamp - lastTimestamp) / walkingSpeed;
+              const [nextPlatform] = thePlatformTheStickHits();
+              if (nextPlatform) {
+                const maxHeroX = nextPlatform.x + nextPlatform.w - CharacterDistanceEdge;
+                if (CharacterX > maxHeroX) {
+                  CharacterX = maxHeroX;
+                  phase = "transitioning";
+                }
+              } else {
+                // Không chạm platform => rơi
+                const maxHeroX = bridges.last().x + bridges.last().length + CharacterWidth;
+                if (CharacterX > maxHeroX) {
+                  CharacterX = maxHeroX;
+                  phase = "falling";
+                }
+              }
+              break;
+            }
+            case "transitioning": {
+              sceneOffset += (timestamp - lastTimestamp) / transitioningSpeed;
+              const [nextPlatform] = thePlatformTheStickHits();
+              if (sceneOffset > nextPlatform.x + nextPlatform.w - paddingX) {
+                if (nextPlatform.moving) nextPlatform.moving = false;
+                bridges.push({
+                  x: nextPlatform.x + nextPlatform.w,
+                  length: 0,
+                  rotation: 0,
+                });
+                phase = "waiting"; window.AtomicGuestSDK.progressAction();
+              }
+              break;
+            }
+            case "falling": {
+              if (bridges.last().rotation < 180) bridges.last().rotation += (timestamp - lastTimestamp) / turningSpeed;
+              CharacterY += (timestamp - lastTimestamp) / fallingSpeed;
+              const maxHeroY = GamePlatformHeight + 100 + (window.innerHeight - canvasHeight) / 2;
+              if (CharacterY > maxHeroY) {
+                // Game Over
+                console.log("Điểm số trước khi báo cáo:", score);
+                window.AtomicGuestSDK.singlePlayer.actions.gameOver({ score });
+                return;
+              }
+              break;
+            }
+            default:
+              throw Error("wrong phase");
+          }
+          draw();
+          window.requestAnimationFrame(animate);
+          lastTimestamp = timestamp;
+        }
+
+        // Tìm platform mà stick chạm
+        function thePlatformTheStickHits() {
+          if (bridges.last().rotation !== 90) return [null, false];
+
+          const stickFarX = bridges.last().x + bridges.last().length;
+          const platformTheStickHits = GamePlatform.find((platform) => {
+            const platformFarX = platform.x + platform.w;
+            return platform.x < stickFarX && stickFarX < platformFarX;
+          });
+
+          if (platformTheStickHits && isStickWithinPerfectArea(platformTheStickHits, stickFarX)) {
+            return [platformTheStickHits, true];
+          }
+          return [platformTheStickHits, false];
+        }
+
+        // Kiểm tra vị trí stick có nằm trong "perfect area" không
+        function isStickWithinPerfectArea(platform, stickFarX) {
+          const perfectAreaStartX = platform.x + platform.w / 2 - perfectAreaSize / 2;
+          const perfectAreaEndX = platform.x + platform.w / 2 + perfectAreaSize / 2;
+          return perfectAreaStartX < stickFarX && stickFarX < perfectAreaEndX;
+        }
+
+        // Vẽ toàn bộ
+        function draw() {
+          ctx.save();
+          ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+
+          drawBackground();
+          // Dịch khung nhìn (scene)
+          ctx.translate((window.innerWidth - canvasWidth) / 2 - sceneOffset, (window.innerHeight - canvasHeight) / 2);
+          drawPlatforms();
+          drawCharacter();
+          drawBridges();
+          ctx.restore();
+        }
+
+        // Vẽ các platform
+        function drawPlatforms() {
+          GamePlatform.forEach(({ x, w }) => {
+            const y = canvasHeight - GamePlatformHeight;
+            const h = GamePlatformHeight + (window.innerHeight - canvasHeight) / 2;
+
+            ctx.save();
+            ctx.shadowColor = "rgba(0, 8, 9, .48)";
+            ctx.shadowBlur = 12;
+            ctx.shadowOffsetX = 5;
+            ctx.fillStyle = "#091b1a";
+            ctx.fillRect(x, y + 4, w, h);
+            ctx.restore();
+
+            const pier = NewArt.images.platform;
+            if (pier?.complete && pier.naturalWidth) {
+              ctx.drawImage(pier, x - 2, y - 2, w + 4, h + 4);
+            } else {
+              ctx.fillStyle = "#0b1a19";
+              ctx.fillRect(x, y, w, h);
+            }
+
+            if (bridges.last().x < x) {
+              ctx.save();
+              ctx.shadowColor = "#f1c875";
+              ctx.shadowBlur = 8;
+              ctx.fillStyle = "#f1c875";
+              ctx.fillRect(x + w / 2 - perfectAreaSize / 2, y, perfectAreaSize, 3);
+              ctx.restore();
+            }
+          });
+}
+
+        // Vẽ nhân vật
+        function drawCharacter() {
+          ctx.save();
+          ctx.translate(
+            CharacterX - CharacterWidth / 2,
+            CharacterY + canvasHeight - GamePlatformHeight - CharacterHeight / 2,
+          );
+          ctx.scale(-1, 1);
+          NewArt.image(ctx, "hero", -34, -44, 68, 74);
+          ctx.restore();
+}
+
+        // Vẽ stick
+        function drawBridges() {
+          bridges.forEach((stick) => {
+            ctx.save();
+            ctx.translate(stick.x, canvasHeight - GamePlatformHeight);
+            ctx.rotate((Math.PI / 180) * stick.rotation);
+
+            ctx.shadowColor = "rgba(0, 10, 10, .55)";
+            ctx.shadowBlur = 4;
+            ctx.shadowOffsetX = 2;
+            const bamboo = ctx.createLinearGradient(-3, 0, 3, 0);
+            bamboo.addColorStop(0, "#80632e");
+            bamboo.addColorStop(.28, "#d4b363");
+            bamboo.addColorStop(.62, "#edd083");
+            bamboo.addColorStop(1, "#74542b");
+            ctx.fillStyle = bamboo;
+            ctx.fillRect(-2.3, -stick.length, 4.6, stick.length);
+            ctx.shadowColor = "transparent";
+
+            for (let node = 14; node < stick.length; node += 22) {
+              ctx.fillStyle = "#5c4729";
+              ctx.fillRect(-3, -node, 6, 2.2);
+              ctx.fillStyle = "rgba(240, 210, 139, .7)";
+              ctx.fillRect(-2.7, -node - 1, 5.4, .8);
+            }
+            if (stick.length > 4) {
+              ctx.fillStyle = "#4e3a23";
+              ctx.fillRect(-2.8, -stick.length, 5.6, 2.3);
+            }
+            ctx.restore();
+          });
+}
+
+        // Vẽ nền (background)
+        function drawBackground() {
+NewArt.bg(ctx,window.innerWidth,window.innerHeight);
+}
+
+        // Vẽ đồi (hill)
+        function drawHill(baseHeight, amplitude, stretch, color) {
+          let cyberpunkGradient = ctx.createLinearGradient(
+            0,
+            window.innerHeight,
+            0,
+            window.innerHeight - baseHeight - amplitude,
+          );
+          cyberpunkGradient.addColorStop(0, "#15acbf");
+          cyberpunkGradient.addColorStop(0.5, "#6819a1");
+          cyberpunkGradient.addColorStop(1, "#ec5387");
+
+          ctx.beginPath();
+          ctx.moveTo(0, window.innerHeight);
+          ctx.lineTo(0, getHillY(0, baseHeight, amplitude, stretch));
+
+          for (let i = 0; i < window.innerWidth; i++) {
+            ctx.lineTo(i, getHillY(i, baseHeight, amplitude, stretch));
+          }
+
+          ctx.lineTo(window.innerWidth, window.innerHeight);
+          ctx.fillStyle = cyberpunkGradient;
+          ctx.fill();
+
+          drawGridOnHill(baseHeight, amplitude, stretch);
+        }
+
+        // Vẽ grid giả lập trên đồi
+        function drawGridOnHill(baseHeight, amplitude, stretch) {
+          ctx.strokeStyle = "rgba(255, 255, 255, 0.3)";
+          ctx.lineWidth = 0.5;
+
+          // Các đường dọc
+          for (let x = 0; x < window.innerWidth; x += 20) {
+            let startY = getHillY(x, baseHeight, amplitude, stretch);
+            ctx.beginPath();
+            ctx.moveTo(x, startY);
+            ctx.lineTo(x, window.innerHeight);
+            ctx.stroke();
+          }
+
+          // Các đường ngang
+          for (let y = window.innerHeight - baseHeight - amplitude; y < window.innerHeight; y += 20) {
+            ctx.beginPath();
+            ctx.moveTo(0, y);
+            ctx.lineTo(window.innerWidth, y);
+            ctx.stroke();
+          }
+        }
+
+        // Vẽ "cây" (thực chất là tòa nhà)
+        function drawTree(x, color) {
+          ctx.save();
+          ctx.translate(
+            (-sceneOffset * backgroundSpeedMultiplier + x) * hill1Stretch,
+            getTreeY(x, hill1BaseHight, hill1Amplitude),
+          );
+
+          const trunkHeight = 80;
+          const trunkWidth = 40;
+          const roofHeight = 10;
+          const roofOverhang = 5;
+
+          const buildingColor = "#3a2c49";
+          const roofColor = "#f17dca";
+          const neonColor = "#e619e5";
+          const windowColor = "#e619e5";
+
+          // Thân
+          ctx.fillStyle = buildingColor;
+          ctx.strokeStyle = neonColor;
+          ctx.lineWidth = 2;
+          ctx.fillRect(-trunkWidth / 2, -trunkHeight, trunkWidth, trunkHeight);
+          ctx.strokeRect(-trunkWidth / 2, -trunkHeight, trunkWidth, trunkHeight);
+
+          // Mái
+          ctx.fillStyle = roofColor;
+          ctx.beginPath();
+          ctx.moveTo(-trunkWidth / 2 - roofOverhang, -trunkHeight);
+          ctx.lineTo(trunkWidth / 2 + roofOverhang, -trunkHeight);
+          ctx.lineTo(trunkWidth / 2, -trunkHeight - roofHeight);
+          ctx.lineTo(-trunkWidth / 2, -trunkHeight - roofHeight);
+          ctx.closePath();
+          ctx.fill();
+
+          // Viền neon trên mái
+          ctx.strokeStyle = neonColor;
+          ctx.lineWidth = 3;
+          ctx.beginPath();
+          ctx.moveTo(-trunkWidth / 2 - roofOverhang, -trunkHeight);
+          ctx.lineTo(trunkWidth / 2 + roofOverhang, -trunkHeight);
+          ctx.stroke();
+
+          // Cửa sổ
+          const windowSize = 6;
+          const windowGap = 8;
+          ctx.fillStyle = windowColor;
+          for (let i = -trunkWidth / 2 + windowGap; i < trunkWidth / 2 - windowSize; i += windowGap + windowSize) {
+            for (let j = -trunkHeight + windowGap; j < -windowSize; j += windowGap + windowSize) {
+              ctx.fillRect(i, j, windowSize, windowSize);
+            }
+          }
+
+          ctx.restore();
+        }
+
+        // Tính toạ độ Y của đồi
+        function getHillY(windowX, baseHight, amplitude, stretch) {
+          const sineBaseY = window.innerHeight - baseHight;
+          return Math.sinus((sceneOffset * backgroundSpeedMultiplier + windowX) * stretch) * amplitude + sineBaseY;
+        }
+
+        // Tính toạ độ Y của “cây” (tòa nhà)
+        function getTreeY(x, baseHight, amplitude) {
+          const sineBaseY = window.innerHeight - baseHight;
+          return Math.sinus(x) * amplitude + sineBaseY;
+        }
+      });
+    </script>
+  </body>
+</html>
