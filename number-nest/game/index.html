@@ -1,0 +1,860 @@
+<!doctype html><script>(function() {
+  if (window.__atomicRuntimeNetworkGuardInstalled) return;
+  window.__atomicRuntimeNetworkGuardInstalled = true;
+
+  // Older SDK bundles accept any window message. A sibling game can hold a
+  // WindowProxy even though the browser forbids reading its DOM. Filter real
+  // cross-window messages before those SDK listeners run; only this game's
+  // parent may supply host events. Keep self-posted library messages working.
+  // Native WebViews are top-level and inject their own source-less messages.
+  if (window.top !== window && typeof window.addEventListener === 'function') {
+    window.addEventListener('message', function(event) {
+      if (event.source && event.source !== window.parent && event.source !== window) {
+        event.stopImmediatePropagation();
+      }
+    }, true);
+  }
+
+  const allowExternalHosts = false;
+
+  const esmShUnscopedPackages = ["phaser","three","pixi","pixijs","playcanvas","cannon-es","cannon","crashcat"];
+  const esmShScopedPrefixes = ["@babylonjs/"];
+
+  const allowedHostPatterns = [
+    /(^|\.)vercel-storage\.com$/i,
+    /(^|\.)vercel\.storage$/i,
+    /^cdn\.jsdelivr\.net$/i,
+    /^cdn\.babylonjs\.com$/i,
+    /^esm\.sh$/i,
+    /^raw\.githack\.com$/i,
+    /^cdn\.statically\.io$/i,
+    /^cdnjs\.cloudflare\.com$/i,
+    /^fonts\.googleapis\.com$/i,
+    /^fonts\.gstatic\.com$/i,
+  ];
+
+  function isAllowedDictionaryPath(pathname) {
+    return /(?:words?[_-]?alpha|wordlist|dictionary|enable1|word\s*list).*\.txt$/i.test(pathname);
+  }
+
+  function isAllowedJsdelivrPath(pathname) {
+    if (new RegExp("^\\/npm\\/(?:phaser(?:@|\\/|$)|three(?:@|\\/|$)|pixi(?:js)?(?:@|\\/|$)|@babylonjs\\/|playcanvas(?:@|\\/|$)|cannon-es(?:@|\\/|$)|cannon(?:@|\\/|$)|crashcat(?:@|\\/|$))", 'i').test(pathname)) {
+      return true;
+    }
+
+    if (/^\/gh\//i.test(pathname)) {
+      return isAllowedDictionaryPath(pathname);
+    }
+
+    return false;
+  }
+
+  function isAllowedBabylonjsCdnPath(pathname) {
+    if (pathname.includes('..')) return false;
+    return new RegExp("^\\/(?:babylon(?:[-\\d.]+)?(?:\\.(?:max|min|lite))?\\.js|loaders\\/babylonjs\\.loaders(?:\\.min)?\\.js|(?:gui|materialsLibrary|serializers|postProcessLibrary|proceduralTexturesLibrary)\\/[^/?#]+\\.js)$", 'i').test(pathname);
+  }
+
+  function isAllowedEsmShPath(pathname) {
+    if (pathname.includes('..')) return false;
+
+    const scoped = pathname.match(/^\/(@[^/@]+)\/([^/@]+)(?:@([^/?#]+))?(?:\/(.*))?$/);
+    const pkg = scoped
+      ? (scoped[1] + '/' + scoped[2]).toLowerCase()
+      : (pathname.match(/^\/([^/@]+)(?:@([^/?#]+))?(?:\/(.*))?$/) || [])[1]?.trim().toLowerCase();
+
+    if (!pkg) return false;
+    if (esmShUnscopedPackages.indexOf(pkg) !== -1) return true;
+    return esmShScopedPrefixes.some(function(prefix) { return pkg.indexOf(prefix) === 0; });
+  }
+
+  function resolveUrl(target) {
+    try {
+      return new URL(String(target), document.baseURI || window.location.href);
+    } catch (_error) {
+      return null;
+    }
+  }
+
+  function isAllowedTarget(target) {
+    const raw = String(target || '').trim();
+    if (!raw) return true;
+    if (raw.startsWith('data:') || raw.startsWith('blob:')) return true;
+
+    const resolved = resolveUrl(raw);
+    if (!resolved) return false;
+
+
+    // Everything below is the CDN allowlist, which is what a signalling socket
+    // trips. A desktop-only game is past it.
+    if (allowExternalHosts) return true;
+
+    if (resolved.origin === window.location.origin) return true;
+    if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') return false;
+    if (!allowedHostPatterns.some((pattern) => pattern.test(resolved.hostname))) return false;
+
+    if (resolved.hostname === 'cdn.jsdelivr.net') {
+      return isAllowedJsdelivrPath(resolved.pathname);
+    }
+
+    if (resolved.hostname === 'cdn.babylonjs.com') {
+      return isAllowedBabylonjsCdnPath(resolved.pathname);
+    }
+
+    if (resolved.hostname === 'esm.sh') {
+      return isAllowedEsmShPath(resolved.pathname);
+    }
+
+    if (resolved.hostname === 'raw.githack.com' || resolved.hostname === 'cdn.statically.io') {
+      return isAllowedDictionaryPath(resolved.pathname);
+    }
+
+    if (resolved.hostname === 'cdnjs.cloudflare.com') {
+      return /^\/ajax\/libs\//i.test(resolved.pathname);
+    }
+
+    return true;
+  }
+
+  function blockedError(kind, target) {
+    const message = '[AtomicSecurity] Blocked ' + kind + ' request to ' + target;
+    try {
+      console.warn(message);
+    } catch (_error) {}
+    return new Error(message);
+  }
+
+  const originalFetch = window.fetch;
+  if (typeof originalFetch === 'function') {
+    window.fetch = function(input) {
+      const target =
+        typeof input === 'string'
+          ? input
+          : input && typeof input.url === 'string'
+            ? input.url
+            : String(input || '');
+
+      if (!isAllowedTarget(target)) {
+        return Promise.reject(blockedError('fetch', target));
+      }
+
+      return originalFetch.apply(this, arguments);
+    };
+  }
+
+  if (window.XMLHttpRequest && window.XMLHttpRequest.prototype) {
+    const originalOpen = window.XMLHttpRequest.prototype.open;
+    window.XMLHttpRequest.prototype.open = function(method, url) {
+      if (!isAllowedTarget(url)) {
+        throw blockedError('XMLHttpRequest', url);
+      }
+      return originalOpen.apply(this, arguments);
+    };
+  }
+
+  if (navigator && typeof navigator.sendBeacon === 'function') {
+    const originalSendBeacon = navigator.sendBeacon.bind(navigator);
+    navigator.sendBeacon = function(url, data) {
+      if (!isAllowedTarget(url)) {
+        blockedError('sendBeacon', url);
+        return false;
+      }
+      return originalSendBeacon(url, data);
+    };
+  }
+
+  if (window.WebSocket) {
+    const OriginalWebSocket = window.WebSocket;
+    window.WebSocket = function(url, protocols) {
+      if (!isAllowedTarget(url)) {
+        throw blockedError('WebSocket', url);
+      }
+      return protocols === undefined ? new OriginalWebSocket(url) : new OriginalWebSocket(url, protocols);
+    };
+    window.WebSocket.prototype = OriginalWebSocket.prototype;
+    window.WebSocket.CONNECTING = OriginalWebSocket.CONNECTING;
+    window.WebSocket.OPEN = OriginalWebSocket.OPEN;
+    window.WebSocket.CLOSING = OriginalWebSocket.CLOSING;
+    window.WebSocket.CLOSED = OriginalWebSocket.CLOSED;
+  }
+
+  if (window.EventSource) {
+    const OriginalEventSource = window.EventSource;
+    window.EventSource = function(url, config) {
+      if (!isAllowedTarget(url)) {
+        throw blockedError('EventSource', url);
+      }
+      return config === undefined ? new OriginalEventSource(url) : new OriginalEventSource(url, config);
+    };
+    window.EventSource.prototype = OriginalEventSource.prototype;
+  }
+})();</script><script>window.PLAYROOM_SKIN={"name": "Number Nest", "aliases": ["Dojo", "Whispering Blades: Neon Dojo"], "backdrop": true, "material": "panels", "lightUI": false, "pattern": "bamboo", "slug": "dojo", "palette": ["#183f3c", "#548d6b", "#ed9ca4", "#e5ce68", "#ebf0d8"]};</script><script>/* Rendering only: decorative materials, painted backdrops, and display titles. */
+(()=>{
+'use strict';const cfg=window.PLAYROOM_SKIN,images={},native={};if(!cfg)return;
+for(const [key,path] of Object.entries({dark:'scene-dark.svg',light:'scene-light.svg',hero:'hero.png'})){const im=new Image();im.src='assets/'+path;images[key]=im}
+const esc=s=>s.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+const aliases=[...new Set(cfg.aliases)].filter(s=>s&&s.length>3&&!/^\d+$/.test(s));
+function rename(value){if(typeof value!=='string'||value.toLowerCase().includes(cfg.name.toLowerCase()))return value;for(const old of aliases){const re=new RegExp(esc(old),'gi');if(re.test(value))return value.replace(re,cfg.name)}const normalized=value.toLowerCase().replace(/[^a-z0-9]/g,'');if(aliases.some(old=>normalized===old.toLowerCase().replace(/[^a-z0-9]/g,'')))return cfg.name;return value}
+function luminance(c){if(typeof c!=='string')return .1;let m=c.match(/^#([0-9a-f]{6})$/i);if(m)return parseInt(m[1].slice(0,2),16)*.00083+parseInt(m[1].slice(2,4),16)*.0028+parseInt(m[1].slice(4),16)*.00028;let rgb=c.match(/rgba?\(([^)]+)\)/);if(rgb){const x=rgb[1].split(',').map(Number);return (x[0]*.2126+x[1]*.7152+x[2]*.0722)/255}return c==='white'?1:0}
+const proto=CanvasRenderingContext2D.prototype;for(const k of ['fillRect','fillText','strokeText','drawImage'])native[k]=proto[k];
+proto.fillRect=function(x,y,w,h){native.fillRect.apply(this,arguments);const canvas=this.canvas;
+ if(['piano-dash-4x','piano-rush-4','pingpong'].includes(cfg.slug)&&canvas.isConnected&&w>8&&h>20&&w<canvas.width*.6&&h<canvas.height*.7){this.save();this.strokeStyle=cfg.palette[3];this.lineWidth=2;this.strokeRect(x+3,y+3,Math.max(1,w-6),Math.max(1,h-6));if(w>35){this.fillStyle=cfg.palette[4];this.globalAlpha=.25;native.fillRect.call(this,x+8,y+8,Math.max(1,w-16),4)}this.restore();}
+
+ if(false&&cfg.backdrop!==false&&canvas.isConnected&&canvas.width>200&&canvas.height>280&&Math.abs(w)>=canvas.width*.94&&Math.abs(h)>=canvas.height*.94&&x<=1&&y<=1&&this.globalAlpha>.98&&!(typeof this.fillStyle==='string'&&/rgba\([^)]*,\s*0\./.test(this.fillStyle))){
+  const im=images[(typeof this.fillStyle!=='string'?cfg.lightUI:luminance(this.fillStyle)>.6)?'light':'dark'];if(im.complete&&im.naturalWidth){this.save();this.globalAlpha=.48;native.drawImage.call(this,im,x,y,w,h);this.restore()}
+ }
+};
+for(const k of ['fillText','strokeText'])proto[k]=function(value,x,y,max){const renamed=rename(value);if(renamed!==value){const old=this.font;const width=this.measureText(renamed).width;const available=max||this.canvas.width*.9;if(width>available)this.font=this.font.replace(/([\d.]+)px/,(m,n)=>(Number(n)*available/width)+'px');const result=max===undefined?native[k].call(this,renamed,x,y):native[k].call(this,renamed,x,y,max);this.font=old;return result}return native[k].apply(this,arguments)};
+let material;const textureCache=new WeakMap();
+window.PlayroomSkin={
+ images,
+ texture(Ctor){if(textureCache.has(Ctor))return textureCache.get(Ctor);const value=new Ctor(this.material());value.needsUpdate=true;textureCache.set(Ctor,value);return value},
+ paint(ctx,x,y,w,h,kind='hero'){const im=images[kind];if(im?.complete&&im.naturalWidth){ctx.save();native.drawImage.call(ctx,im,x,y,w,h);ctx.restore()}},
+ material(){if(material)return material;material=document.createElement('canvas');material.width=128;material.height=128;const c=material.getContext('2d');c.fillStyle='#ffffff';native.fillRect.call(c,0,0,128,128);c.strokeStyle='#d5d5d5';c.lineWidth=2;
+if(cfg.material==='windows'){for(let y=8;y<128;y+=40)for(let x=9;x<128;x+=32){c.fillStyle='#c3c3c3';native.fillRect.call(c,x,y,20,27);c.fillStyle='#efefef';native.fillRect.call(c,x+2,y+2,16,8)}}
+else if(cfg.material==='grain'){for(let y=6;y<128;y+=11){c.beginPath();c.moveTo(0,y);c.bezierCurveTo(35,y-7,65,y+8,128,y);c.stroke()}}
+else if(cfg.material==='ceramic'){for(let y=0;y<128;y+=32)for(let x=0;x<128;x+=32){c.strokeRect(x+2,y+2,28,28);c.fillStyle='#eeeeee';native.fillRect.call(c,x+5,y+5,22,3)}}
+else{c.strokeRect(4,4,120,120);c.strokeRect(12,12,104,104);c.fillStyle='#e2e2e2';native.fillRect.call(c,54,0,20,128)}return material},
+};
+let pending=false;
+function refresh(){pending=false;const walk=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT,{acceptNode(n){return n.parentElement&&!n.parentElement.closest('script,style,code,pre,input,textarea')?NodeFilter.FILTER_ACCEPT:NodeFilter.FILTER_REJECT}});let n;while(n=walk.nextNode()){const next=rename(n.nodeValue);if(next!==n.nodeValue)n.nodeValue=next}}
+function ready(){document.title=cfg.name;refresh();new MutationObserver(()=>{if(!pending){pending=true;requestAnimationFrame(refresh)}}).observe(document.body,{subtree:true,childList:true,characterData:true});}
+if(document.readyState==='loading')addEventListener('DOMContentLoaded',ready,{once:true});else ready();
+})();
+</script>
+
+<html lang="en">
+  <head>
+<script src="../runtime/guest.js" data-game-id="5049-number-nest" data-ready="load"></script>
+<script>window.postMessage({__atomicBridge:true,type:'start'},location.origin);</script>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Number Nest</title>
+    <link href="https://fonts.googleapis.com/css2?family=VT323&display=swap" rel="stylesheet" />
+    <style>
+      body {
+        margin: 0;
+        padding: 0;
+        display: flex;
+        justify-content: center;
+        align-items: center;
+        min-height: 100vh;
+        background: #192f2d;
+        font-family: "VT323", monospace;
+        overflow: hidden;
+      }
+      #gameContainer {
+        position: relative;
+        width: 100%;
+        max-width: 500px;
+        max-height: 1000px;
+        background: linear-gradient(to bottom, #1d3533 0%, #15355a 50%, #192f2d 100%);
+        overflow: hidden;
+        box-shadow: 0 0 20px rgba(0, 255, 204, 0.3);
+      }
+      #gameCanvas {
+        width: 100%;
+        display: block;
+      }
+      #controls {
+        position: absolute;
+        bottom: 0;
+        width: 100%;
+        display: flex;
+        justify-content: space-between;
+        padding: 10px;
+        box-sizing: border-box;
+        height: 90px;
+        background: rgba(26, 26, 46, 0.8);
+      }
+      .launch-btn {
+        width: 70px;
+        height: 70px;
+        background: radial-gradient(circle, #19e6bd 30%, #12a18c 100%);
+        border: 4px solid #75f0c7;
+        border-radius: 50%;
+        box-shadow:
+          0 4px 8px rgba(0, 255, 204, 0.5),
+          inset 0 2px 4px rgba(255, 255, 255, 0.3);
+        color: #dd5168;
+        font-size: 24px;
+        font-weight: bold;
+        cursor: pointer;
+        touch-action: manipulation;
+        position: relative;
+        transition:
+          transform 0.1s,
+          background 0s;
+        overflow: hidden;
+      }
+      .launch-btn:active:not(.cooling) {
+        background: radial-gradient(circle, #12a18c 30%, #0c6e5e 100%);
+        transform: scale(0.95);
+        box-shadow:
+          0 2px 4px rgba(0, 255, 204, 0.4),
+          inset 0 1px 2px rgba(255, 255, 255, 0.2);
+      }
+      .launch-btn.cooling {
+        background: radial-gradient(circle, #60609f 30%, #373762 100%);
+        cursor: not-allowed;
+        box-shadow: 0 4px 8px rgba(0, 0, 0, 0.5);
+      }
+      .cooldown-overlay {
+        position: absolute;
+        bottom: 0;
+        left: 0;
+        width: 100%;
+        height: 0;
+        background: rgba(233, 69, 96, 0.4);
+        transition: height 1.5s linear;
+      }
+      #gameInfo {
+        position: absolute;
+        top: 0;
+        width: 100%;
+        color: #dd5168;
+        text-align: center;
+        padding: 12px;
+        background: rgba(42, 42, 78, 0.9);
+        font-size: 22px;
+        border-bottom: 2px solid #19e6bd;
+      }
+    </style>
+    
+  <style id="playroom-art-style">:root{--playroom-ink:#183f3c;--playroom-accent:#ed9ca4;--playroom-gold:#e5ce68}body{background-image:url('assets/scene-dark.svg');background-size:cover;background-position:center}button{border-radius:16px}button:focus-visible{outline:3px solid #e5ce68;outline-offset:3px}#startScreen,#start-screen,#homeScreen,#home-screen,#mainMenu,#menu-screen,#menuScreen{background-image:linear-gradient(#183f3caa,#183f3cdd),url('assets/scene-dark.svg');background-size:cover;background-position:center}</style><style id="revision-4-design">body,#gameContainer{background:#eee6ce!important;font-family:Georgia,serif!important}#gameInfo{box-sizing:border-box;background:#315745!important;border:0!important;color:#fff1ca!important;font:600 18px Georgia!important;box-shadow:0 3px 0 #c2a363}#controls{background:#cccba4!important;border-top:5px solid #7b8c62;gap:8px;padding:8px!important;box-sizing:border-box}.launch-btn{width:18%!important;height:62px!important;border-radius:14px 14px 24px 24px!important;border:3px solid #355940!important;background:linear-gradient(90deg,#52764e,#8eac69 40%,#54784e)!important;box-shadow:0 4px 0 #344d36!important}.launch-btn:before{content:"";position:absolute;left:20%;right:20%;top:9px;height:5px;border-radius:50%;background:#2e503a;border-bottom:2px solid #b7c386}.launch-btn:after{content:"↑";color:#f3e4ac;font:24px Georgia}.launch-btn.cooling{filter:saturate(.25);opacity:.7}.cooldown-overlay{background:#dcb35b99!important}</style><script>/* Explicit artwork calls from each game's real draw functions; no interception. */
+(()=>{const images={};for(const name of ["scene.svg"]){const im=new Image();im.src='assets/v4-'+name;images[name.replace(/\.svg$/,'')]=im;}
+const textures=new WeakMap();window.NewArt={images,texture(Ctor,key="material"){let cache=textures.get(Ctor);if(!cache){cache={};textures.set(Ctor,cache)}if(cache[key])return cache[key];const canvas=document.createElement("canvas");canvas.width=canvas.height=256;const c=canvas.getContext("2d");c.fillStyle="#fff";c.fillRect(0,0,256,256);const t=new Ctor(canvas),im=images[key];const draw=()=>{c.drawImage(im,0,0,256,256);t.needsUpdate=true};if(im?.complete&&im.naturalWidth)draw();else im?.addEventListener("load",draw,{once:true});cache[key]=t;return t;},phaser(scene,w,h){const im=images.scene;const draw=()=>{if(!scene.sys||!scene.sys.displayList)return;if(!scene.textures.exists("v4-scene"))scene.textures.addImage("v4-scene",im);scene.add.image(w/2,h/2,"v4-scene").setDisplaySize(w,h).setDepth(-900)};if(im?.complete&&im.naturalWidth)draw();else im?.addEventListener("load",draw,{once:true});},image(c,key,x,y,w,h){const im=images[key];if(im?.complete&&im.naturalWidth)c.drawImage(im,x,y,w,h)},bg(c,w,h){c.save();c.globalAlpha=1;const im=images.scene;if(im?.complete&&im.naturalWidth){const scale=Math.max(w/im.naturalWidth,h/im.naturalHeight),sw=w/scale,sh=h/scale;c.drawImage(im,(im.naturalWidth-sw)/2,(im.naturalHeight-sh)/2,sw,sh,0,0,w,h)}c.restore()}};})();
+</script></head>
+  <body>
+    <div id="gameContainer">
+      <canvas id="gameCanvas"></canvas>
+      <div id="gameInfo"><span id="score">Score: 0</span> | <span id="timer">Time: 45</span></div>
+      <div id="controls">
+        <button class="launch-btn"><div class="cooldown-overlay"></div></button>
+        <button class="launch-btn"><div class="cooldown-overlay"></div></button>
+        <button class="launch-btn"><div class="cooldown-overlay"></div></button>
+        <button class="launch-btn"><div class="cooldown-overlay"></div></button>
+        <button class="launch-btn"><div class="cooldown-overlay"></div></button>
+      </div>
+    </div>
+
+    <script>
+      // === Constants ===
+      const COOLDOWN_TIME = 1500;
+      const POSITIVE_SPAWN_INTERVAL = 990; // Was 900, ~10% slower
+      const NEGATIVE_SPAWN_INTERVAL = 3300; // Was 3000, ~10% slower
+      const BONUS_SPAWN_MIN = 4000;
+      const BONUS_SPAWN_MAX = 8000;
+      const BONUS_DURATION = 3000;
+      const MAX_PARTICLES = 200;
+      const BASE_FLIP_INTERVAL = 600;
+      const SLOWEST_SPEED = 0.636; // Was 0.578, ~10% faster
+      const FLIP_SPEED_SCALE = 200;
+      const GAME_DURATION = 45;
+
+      // === DOM Elements ===
+      const canvas = document.getElementById("gameCanvas");
+      const ctx = canvas.getContext("2d");
+      const launchButtons = document.querySelectorAll(".launch-btn");
+      const scoreDisplay = document.getElementById("score");
+      const timerDisplay = document.getElementById("timer");
+      const container = document.getElementById("gameContainer");
+
+      // === Audio Setup ===
+      const shootSound = new Audio(
+        "https://lqy3lriiybxcejon.public.blob.vercel-storage.com/JTM99Hi56eGt/shoot-sound-FDIqfGl1Bd2xZirvJ8uDjLg9TkFF0f.mpeg?8xVw",
+      );
+      shootSound.preload = "auto";
+      const hitSound = new Audio(
+        "https://lqy3lriiybxcejon.public.blob.vercel-storage.com/JTM99Hi56eGt/bullet-hit-TjM9Ac1AgxaNaWEKKmj2k8Rbs9sy4o.mpeg?yOJP",
+      );
+      hitSound.preload = "auto";
+
+      // === Game State ===
+      let gameWidth,
+        gameHeight,
+        score = 0,
+        timeLeft = GAME_DURATION;
+      let gameActive = false,
+        gameEnded = false,
+        gameTimer = null;
+      let targets = [],
+        bonusTargets = [],
+        lasers = [],
+        particles = [];
+      let buttonCooldowns = Array(5).fill(0);
+      let lastPositiveSpawnTime = 0,
+        lastNegativeSpawnTime = 0,
+        lastBonusSpawnTime = 0,
+        spawnRowIndex = 0;
+      let shakeDuration = 0,
+        shakeMagnitude = 0,
+        seed = Date.now();
+      let animationFrameId = null;
+
+      // === Utility Functions ===
+      function seededRandom() {
+        let t = (seed += 0x6d2b79f5);
+        t = Math.imul(t ^ (t >>> 15), t | 1);
+        t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      }
+
+      function resizeCanvas() {
+        const dpr = window.devicePixelRatio || 1;
+        const width = Math.min(window.innerWidth, 500);
+        const height = Math.min(window.innerHeight, 1000, width * 2);
+        container.style.width = `${width}px`;
+        container.style.height = `${height}px`;
+        canvas.style.height = `${height - 90}px`;
+        canvas.width = width * dpr;
+        canvas.height = (height - 90) * dpr;
+        ctx.scale(dpr, dpr);
+        gameWidth = width;
+        gameHeight = height - 90;
+      }
+
+      // === Classes ===
+      class Target {
+        constructor(y, speed, direction, spawnFromLeft) {
+          this.x = spawnFromLeft ? -40 : gameWidth + 40;
+          this.y = y;
+          this.speed = speed * direction;
+          this.size = 35;
+          this.value = 0;
+          this.isBonus = false;
+        }
+        update(delta) {
+          const dt60 = Math.min(delta / 16.667, 3);
+          this.x += this.speed * dt60;
+        }
+        draw() {
+ctx.save();ctx.translate(this.x,this.y);const r=this.size/2;ctx.shadowColor='#45553c40';ctx.shadowBlur=3;ctx.shadowOffsetY=3;ctx.fillStyle=this.value>0?'#467960':'#b85446';ctx.beginPath();ctx.roundRect(-r,-r,this.size,this.size,r*.36);ctx.fill();ctx.shadowBlur=0;ctx.shadowOffsetY=0;ctx.strokeStyle='#f5e6b8';ctx.lineWidth=1.5;ctx.stroke();ctx.fillStyle='#fff1cf';ctx.globalAlpha=.4;ctx.fillRect(-r+5,-r+4,this.size-10,2);ctx.globalAlpha=1;ctx.font='bold 18px Georgia';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(this.value,0,1);ctx.restore();
+}
+      }
+
+      class AlternatingTarget extends Target {
+        constructor(y, speed, direction, spawnFromLeft) {
+          super(y, speed, direction, spawnFromLeft);
+          this.value = 1;
+          this.baseSpeed = speed;
+          this.flipInterval = BASE_FLIP_INTERVAL - (speed - SLOWEST_SPEED) * FLIP_SPEED_SCALE;
+          this.lastFlipTime = 0;
+        }
+        update(delta, timestamp) {
+          super.update(delta);
+          if (timestamp - this.lastFlipTime >= this.flipInterval) {
+            this.value = this.value === 1 ? 8 : 1;
+            this.lastFlipTime = timestamp;
+          }
+        }
+        draw() {
+ctx.save();ctx.translate(this.x,this.y);const r=this.size/2;ctx.shadowColor='#45553c40';ctx.shadowBlur=3;ctx.shadowOffsetY=3;ctx.fillStyle="#7a6395";ctx.beginPath();ctx.roundRect(-r,-r,this.size,this.size,r*.36);ctx.fill();ctx.shadowBlur=0;ctx.shadowOffsetY=0;ctx.strokeStyle='#f5e6b8';ctx.lineWidth=1.5;ctx.stroke();ctx.fillStyle='#fff1cf';ctx.globalAlpha=.4;ctx.fillRect(-r+5,-r+4,this.size-10,2);ctx.globalAlpha=1;ctx.font='bold 18px Georgia';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(this.value,0,1);ctx.restore();
+}
+      }
+
+      class BonusTarget {
+        constructor(x, y, direction) {
+          this.x = x;
+          this.y = y;
+          this.size = 35;
+          this.value =
+            y === gameHeight * 0.2
+              ? direction > 0
+                ? 1
+                : -1
+              : y === gameHeight * 0.4
+                ? direction > 0
+                  ? 3
+                  : -3
+                : direction > 0
+                  ? 5
+                  : -5;
+          this.isBonus = true;
+          this.lifetime = BONUS_DURATION;
+        }
+        update(delta) {
+          this.lifetime -= delta;
+        }
+        draw() {
+ctx.save();ctx.translate(this.x,this.y);const r=this.size/2;ctx.shadowColor='#45553c40';ctx.shadowBlur=3;ctx.shadowOffsetY=3;ctx.fillStyle=this.value>0?'#467960':'#b85446';ctx.beginPath();ctx.roundRect(-r,-r,this.size,this.size,r*.36);ctx.fill();ctx.shadowBlur=0;ctx.shadowOffsetY=0;ctx.strokeStyle='#dfaf43';ctx.lineWidth=3;ctx.stroke();ctx.fillStyle='#fff1cf';ctx.globalAlpha=.4;ctx.fillRect(-r+5,-r+4,this.size-10,2);ctx.globalAlpha=1;ctx.font='bold 18px Georgia';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(this.value,0,1);ctx.restore();
+}
+      }
+
+      class Laser {
+        constructor(x) {
+          this.x = x;
+          this.y = gameHeight;
+          this.speed = -25;
+          this.width = 4;
+          this.height = 20;
+          this.glow = 10;
+        }
+        update(delta) {
+          const dt60 = Math.min(delta / 16.667, 3);
+          this.y += this.speed * dt60;
+          this.glow = Math.max(5, this.glow - 0.5 * dt60);
+        }
+        draw() {
+ctx.save();ctx.fillStyle='#d59a3a';ctx.beginPath();ctx.ellipse(this.x,this.y,this.width/2,this.height/2,0,0,Math.PI*2);ctx.fill();ctx.fillStyle='#fff5bd';ctx.fillRect(this.x-1,this.y-this.height/2,2,this.height*.6);ctx.restore();
+}
+      }
+
+      class Particle {
+        constructor() {
+          this.life = 0;
+        }
+        reset(x, y) {
+          this.x = x;
+          this.y = y - 10;
+          this.size = seededRandom() * 3 + 2;
+          const angle = seededRandom() * (Math.PI / 3) - Math.PI / 6;
+          const speed = seededRandom() * 6 + 4;
+          this.speedX = Math.sin(angle) * speed;
+          this.speedY = -Math.cos(angle) * speed;
+          this.life = 10;
+          this.color = seededRandom() < 0.5 ? "#19e6bd" : "#dd5168";
+        }
+        update(delta) {
+          if (this.life <= 0) return;
+          const dt60 = Math.min(delta / 16.667, 3);
+          this.x += this.speedX * dt60;
+          this.y += this.speedY * dt60;
+          this.life -= dt60;
+        }
+        draw() {
+          if (this.life <= 0) return;
+          ctx.fillStyle = this.color;
+          ctx.beginPath();
+          ctx.arc(this.x, this.y, this.size / 2, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      // === Game Logic ===
+      const particlePool = Array(MAX_PARTICLES)
+        .fill()
+        .map(() => new Particle());
+      let activeParticles = 0;
+
+      function spawnTargets(timestamp) {
+        const rows = [gameHeight * 0.2, gameHeight * 0.4, gameHeight * 0.6];
+        const y = rows[spawnRowIndex % 3];
+        const spawnFromLeft = seededRandom() < 0.5;
+        const direction = spawnFromLeft ? 1 : -1;
+        const speedRand = seededRandom();
+        const elapsed = GAME_DURATION - timeLeft;
+        const speedMult = 1 + Math.min(elapsed / GAME_DURATION, 1) * 0.6;
+        const speed = (speedRand < 0.33 ? 0.636 : speedRand < 0.66 ? 1.272 : 1.908) * speedMult;
+
+        if (timestamp - lastPositiveSpawnTime >= POSITIVE_SPAWN_INTERVAL) {
+          const isAlternating = seededRandom() < 0.1;
+          const target = isAlternating
+            ? new AlternatingTarget(y, speed, direction, spawnFromLeft)
+            : new Target(y, speed, direction, spawnFromLeft);
+
+          if (!isAlternating) {
+            target.value = ((r) => (r < 15 ? 1 : r < 23 ? 2 : r < 28 ? 3 : r < 31 ? 5 : 8))(seededRandom() * 33);
+          } else {
+            target.lastFlipTime = timestamp;
+          }
+          targets.push(target);
+          lastPositiveSpawnTime = timestamp;
+          spawnRowIndex++;
+        }
+
+        if (timestamp - lastNegativeSpawnTime >= NEGATIVE_SPAWN_INTERVAL) {
+          const target = new Target(y, speed, direction, spawnFromLeft);
+          target.value = [-1, -2, -3, -5][Math.floor(seededRandom() * 4)];
+          targets.push(target);
+          lastNegativeSpawnTime = timestamp;
+          spawnRowIndex++;
+        }
+      }
+
+      function spawnBonusTarget(timestamp) {
+        if (timestamp - lastBonusSpawnTime < BONUS_SPAWN_MIN) return;
+        if (seededRandom() < POSITIVE_SPAWN_INTERVAL / (BONUS_SPAWN_MAX - BONUS_SPAWN_MIN)) {
+          const rows = [gameHeight * 0.2, gameHeight * 0.4, gameHeight * 0.6];
+          const cols = Array(5)
+            .fill()
+            .map((_, i) => getButtonCenterX(i));
+          const y = rows[Math.floor(seededRandom() * 3)];
+          const x = cols[Math.floor(seededRandom() * 5)];
+          const direction = seededRandom() < 0.5 ? 1 : -1;
+          bonusTargets.push(new BonusTarget(x, y, direction));
+          lastBonusSpawnTime = timestamp;
+        }
+      }
+
+      function getButtonCenterX(index) {
+        const btn = launchButtons[index];
+        const rect = btn.getBoundingClientRect();
+        const containerRect = container.getBoundingClientRect();
+        return (rect.left + rect.width / 2 - containerRect.left) * (gameWidth / containerRect.width);
+      }
+
+      function resetGame() {
+        gameActive = true;
+        gameEnded = false;
+        score = 0;
+        timeLeft = GAME_DURATION;
+        targets = [];
+        bonusTargets = [];
+        lasers = [];
+        activeParticles = 0;
+        buttonCooldowns.fill(0);
+        lastPositiveSpawnTime = 0;
+        lastNegativeSpawnTime = 0;
+        lastBonusSpawnTime = 0;
+        spawnRowIndex = 0;
+        shakeDuration = 0;
+        seed = Date.now() + Math.floor(Math.random() * 1000);
+        launchButtons.forEach((btn) => {
+          btn.classList.remove("cooling");
+          btn.querySelector(".cooldown-overlay").style.height = "0%";
+        });
+        scoreDisplay.textContent = `Score: ${score}`;
+        timerDisplay.textContent = `Time: ${timeLeft}`;
+      }
+
+      function launchLaser(index) {
+        if (!gameActive || buttonCooldowns[index] > 0) return;
+        const x = getButtonCenterX(index);
+        lasers.push(new Laser(x));
+        spawnLaunchParticles(x, gameHeight);
+        buttonCooldowns[index] = COOLDOWN_TIME;
+        const btn = launchButtons[index];
+        btn.classList.add("cooling");
+        const overlay = btn.querySelector(".cooldown-overlay");
+        overlay.style.height = "0%";
+        overlay.style.transition = "height 1.5s linear";
+        requestAnimationFrame(() => (overlay.style.height = "100%"));
+        setTimeout(() => {
+          btn.classList.remove("cooling");
+          overlay.style.transition = "none";
+          overlay.style.height = "0%";
+          requestAnimationFrame(() => (overlay.style.transition = "height 1.5s linear"));
+        }, COOLDOWN_TIME);
+        shakeDuration = 120;
+        shakeMagnitude = 17;
+        shootSound.currentTime = 0;
+        shootSound.play().catch((e) => console.error("Audio playback failed:", e));
+        if (window.AtomicGuestSDK) window.AtomicGuestSDK.singlePlayer.actions.hapticFeedback();
+      }
+
+      function spawnLaunchParticles(x, y) {
+        const maxNew = Math.min(6, MAX_PARTICLES - activeParticles);
+        for (let i = 0; i < maxNew; i++) {
+          const index = activeParticles++;
+          if (index < particlePool.length) {
+            particlePool[index].reset(x, y);
+            particlePool[index].speedX *= 0.5;
+            particlePool[index].speedY *= 0.5;
+            particlePool[index].color = "#c2eb47";
+            particlePool[index].life = 8;
+          }
+        }
+      }
+
+      function checkCollisions() {
+        for (let s = lasers.length - 1; s >= 0; s--) {
+          const laser = lasers[s];
+          let hit = false;
+
+          for (let b = bonusTargets.length - 1; b >= 0 && !hit; b--) {
+            const bonus = bonusTargets[b];
+            const dx = laser.x - bonus.x,
+              dy = laser.y - bonus.y;
+            if (Math.sqrt(dx * dx + dy * dy) < laser.width / 2 + bonus.size / 2) {
+              lasers.splice(s, 1);
+              bonusTargets.splice(b, 1);
+              score = Math.max(0, score + bonus.value);
+              scoreDisplay.textContent = `Score: ${score}`;
+              spawnParticles(bonus.x, bonus.y);
+              shakeDuration = 80;
+              shakeMagnitude = 25;
+              hitSound.currentTime = 0;
+              hitSound.play().catch((e) => console.error("Hit sound playback failed:", e));
+              if (window.AtomicGuestSDK) window.AtomicGuestSDK.singlePlayer.actions.hapticFeedback();
+              hit = true;
+            }
+          }
+
+          if (!hit) {
+            for (let t = targets.length - 1; t >= 0 && !hit; t--) {
+              const target = targets[t];
+              const dx = laser.x - target.x,
+                dy = laser.y - target.y;
+              if (Math.sqrt(dx * dx + dy * dy) < laser.width / 2 + target.size / 2) {
+                lasers.splice(s, 1);
+                targets.splice(t, 1);
+                score = Math.max(0, score + target.value);
+                scoreDisplay.textContent = `Score: ${score}`;
+                spawnParticles(target.x, target.y);
+                shakeDuration = 80;
+                shakeMagnitude = 25;
+                hitSound.currentTime = 0;
+                hitSound.play().catch((e) => console.error("Hit sound playback failed:", e));
+                if (window.AtomicGuestSDK) window.AtomicGuestSDK.singlePlayer.actions.hapticFeedback();
+                hit = true;
+              }
+            }
+          }
+        }
+      }
+
+      function spawnParticles(x, y) {
+        const maxNew = Math.min(8, MAX_PARTICLES - activeParticles);
+        for (let i = 0; i < maxNew; i++) {
+          const index = activeParticles++;
+          if (index < particlePool.length) {
+            particlePool[index].reset(x, y);
+          }
+        }
+      }
+
+      function drawGuideLines() {
+ctx.save();ctx.strokeStyle='#758c6960';ctx.lineWidth=1;ctx.setLineDash([2,9]);for(let i=0;i<5;i++){const x=getButtonCenterX(i);ctx.beginPath();ctx.moveTo(x,gameHeight);ctx.lineTo(x,45);ctx.stroke();}ctx.restore();
+}
+
+      function update(delta, timestamp) {
+        if (!gameActive) return;
+        spawnTargets(timestamp);
+        spawnBonusTarget(timestamp);
+
+        targets = targets.filter((t) => {
+          t instanceof AlternatingTarget ? t.update(delta, timestamp) : t.update(delta);
+          return t.x >= -40 && t.x <= gameWidth + 40;
+        });
+
+        bonusTargets = bonusTargets.filter((b) => {
+          b.update(delta);
+          return b.lifetime > 0;
+        });
+
+        lasers = lasers.filter((s) => {
+          s.update(delta);
+          return s.y >= -20;
+        });
+
+        for (let i = 0; i < activeParticles; i++) {
+          particlePool[i].update(delta);
+          if (particlePool[i].life <= 0) {
+            activeParticles--;
+            [particlePool[i], particlePool[activeParticles]] = [particlePool[activeParticles], particlePool[i]];
+            i--;
+          }
+        }
+
+        buttonCooldowns.forEach((cd, i) => {
+          if (cd > 0) buttonCooldowns[i] = Math.max(0, cd - delta);
+        });
+
+        checkCollisions();
+      }
+
+      function draw(delta) {
+        ctx.save();
+        if (shakeDuration > 0) {
+          const rand = seededRandom;
+          ctx.translate(
+            (rand() - 0.5) * shakeMagnitude * (shakeDuration / 120),
+            (rand() - 0.5) * shakeMagnitude * (shakeDuration / 120),
+          );
+          shakeDuration = Math.max(0, shakeDuration - delta);
+        }
+        ctx.clearRect(0,0,gameWidth,gameHeight+90);NewArt.bg(ctx,gameWidth,gameHeight+90);
+        if (gameEnded) {
+          ctx.fillStyle = "rgba(248,239,213,0.94)";
+          ctx.fillRect(0, 0, gameWidth, gameHeight);
+          ctx.fillStyle = "#365747";
+          ctx.font = "24px Georgia";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(`Game Over - Score: ${score}`, gameWidth / 2, gameHeight / 2);
+        } else {
+          drawGuideLines();
+          targets.forEach((t) => t.draw());
+          bonusTargets.forEach((b) => b.draw());
+          lasers.forEach((s) => s.draw());
+          for (let i = 0; i < activeParticles; i++) particlePool[i].draw();
+        }
+        ctx.restore();
+      }
+
+      // === Game Loop ===
+      let lastTime = 0;
+      function gameLoop(timestamp) {
+        const delta = timestamp - lastTime;
+        lastTime = timestamp;
+        update(delta, timestamp);
+        draw(delta);
+        if (gameActive || activeParticles > 0 || gameEnded) {
+          animationFrameId = requestAnimationFrame(gameLoop);
+        }
+      }
+
+      function startGame() {
+        if (animationFrameId) cancelAnimationFrame(animationFrameId);
+        if (gameTimer) clearInterval(gameTimer);
+        resizeCanvas();
+        resetGame();
+        lastTime = 0;
+        gameTimer = setInterval(() => {
+          timeLeft--;
+          timerDisplay.textContent = `Time: ${timeLeft}`;
+          console.log(`Time Left: ${timeLeft}, Current Score: ${score}`);
+          if (timeLeft <= 0 && !gameEnded) {
+            clearInterval(gameTimer);
+            gameActive = false;
+            gameEnded = true;
+            const finalScore = score;
+            console.log(`Game Ended - Final Score: ${finalScore}`);
+            if (window.AtomicGuestSDK) {
+              try {
+                window.AtomicGuestSDK.singlePlayer.actions.gameOver({ score: finalScore });
+                console.log(`Score ${finalScore} sent to Atomic successfully`);
+              } catch (e) {
+                console.error("Failed to send score to Atomic:", e);
+              }
+            } else {
+              console.warn("Atomic SDK not available");
+            }
+          }
+        }, 1000);
+        animationFrameId = requestAnimationFrame(gameLoop);
+        if (window.AtomicGuestSDK) window.AtomicGuestSDK.singlePlayer.actions.ready();
+      }
+
+      // === Event Listeners ===
+      launchButtons.forEach((btn, index) => {
+        btn.addEventListener("click", () => launchLaser(index));
+        btn.addEventListener("touchstart", (e) => {
+          e.preventDefault();
+          launchLaser(index);
+        });
+      });
+
+      document.addEventListener("keydown", (e) => {
+        const key = parseInt(e.key);
+        if (key >= 1 && key <= 5) launchLaser(key - 1);
+      });
+
+      if (window.AtomicGuestSDK) {
+        window.AtomicGuestSDK.on("play_again", () => {
+          console.log("Play again triggered");
+          startGame();
+        });
+        window.AtomicGuestSDK.on("toggle_mute", (data) => {
+          console.log("Mute toggled:", data.isMuted);
+          shootSound.muted = data.isMuted;
+          hitSound.muted = data.isMuted;
+        });
+      }
+
+      // === Initialization ===
+      window.addEventListener("resize", resizeCanvas);
+      startGame();
+    </script>
+  </body>
+</html>
