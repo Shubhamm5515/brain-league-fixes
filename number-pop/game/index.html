@@ -1,0 +1,3198 @@
+<!DOCTYPE html><meta charset="utf-8"><script>(function() {
+  if (window.__atomicRuntimeNetworkGuardInstalled) return;
+  window.__atomicRuntimeNetworkGuardInstalled = true;
+
+  // Older SDK bundles accept any window message. A sibling game can hold a
+  // WindowProxy even though the browser forbids reading its DOM. Filter real
+  // cross-window messages before those SDK listeners run; only this game's
+  // parent may supply host events. Keep self-posted library messages working.
+  // Native WebViews are top-level and inject their own source-less messages.
+  if (window.top !== window && typeof window.addEventListener === 'function') {
+    window.addEventListener('message', function(event) {
+      if (event.source && event.source !== window.parent && event.source !== window) {
+        event.stopImmediatePropagation();
+      }
+    }, true);
+  }
+
+  const allowExternalHosts = false;
+
+  const esmShUnscopedPackages = ["phaser","three","pixi","pixijs","playcanvas","cannon-es","cannon","crashcat"];
+  const esmShScopedPrefixes = ["@babylonjs/"];
+
+  const allowedHostPatterns = [
+    /(^|\.)vercel-storage\.com$/i,
+    /(^|\.)vercel\.storage$/i,
+    /^cdn\.jsdelivr\.net$/i,
+    /^cdn\.babylonjs\.com$/i,
+    /^esm\.sh$/i,
+    /^raw\.githack\.com$/i,
+    /^cdn\.statically\.io$/i,
+    /^cdnjs\.cloudflare\.com$/i,
+    /^fonts\.googleapis\.com$/i,
+    /^fonts\.gstatic\.com$/i,
+  ];
+
+  function isAllowedDictionaryPath(pathname) {
+    return /(?:words?[_-]?alpha|wordlist|dictionary|enable1|word\s*list).*\.txt$/i.test(pathname);
+  }
+
+  function isAllowedJsdelivrPath(pathname) {
+    if (new RegExp("^\\/npm\\/(?:phaser(?:@|\\/|$)|three(?:@|\\/|$)|pixi(?:js)?(?:@|\\/|$)|@babylonjs\\/|playcanvas(?:@|\\/|$)|cannon-es(?:@|\\/|$)|cannon(?:@|\\/|$)|crashcat(?:@|\\/|$))", 'i').test(pathname)) {
+      return true;
+    }
+
+    if (/^\/gh\//i.test(pathname)) {
+      return isAllowedDictionaryPath(pathname);
+    }
+
+    return false;
+  }
+
+  function isAllowedBabylonjsCdnPath(pathname) {
+    if (pathname.includes('..')) return false;
+    return new RegExp("^\\/(?:babylon(?:[-\\d.]+)?(?:\\.(?:max|min|lite))?\\.js|loaders\\/babylonjs\\.loaders(?:\\.min)?\\.js|(?:gui|materialsLibrary|serializers|postProcessLibrary|proceduralTexturesLibrary)\\/[^/?#]+\\.js)$", 'i').test(pathname);
+  }
+
+  function isAllowedEsmShPath(pathname) {
+    if (pathname.includes('..')) return false;
+
+    const scoped = pathname.match(/^\/(@[^/@]+)\/([^/@]+)(?:@([^/?#]+))?(?:\/(.*))?$/);
+    const pkg = scoped
+      ? (scoped[1] + '/' + scoped[2]).toLowerCase()
+      : (pathname.match(/^\/([^/@]+)(?:@([^/?#]+))?(?:\/(.*))?$/) || [])[1]?.trim().toLowerCase();
+
+    if (!pkg) return false;
+    if (esmShUnscopedPackages.indexOf(pkg) !== -1) return true;
+    return esmShScopedPrefixes.some(function(prefix) { return pkg.indexOf(prefix) === 0; });
+  }
+
+  function resolveUrl(target) {
+    try {
+      return new URL(String(target), document.baseURI || window.location.href);
+    } catch (_error) {
+      return null;
+    }
+  }
+
+  function isAllowedTarget(target) {
+    const raw = String(target || '').trim();
+    if (!raw) return true;
+    if (raw.startsWith('data:') || raw.startsWith('blob:')) return true;
+
+    const resolved = resolveUrl(raw);
+    if (!resolved) return false;
+
+
+    // Everything below is the CDN allowlist, which is what a signalling socket
+    // trips. A desktop-only game is past it.
+    if (allowExternalHosts) return true;
+
+    if (resolved.origin === window.location.origin) return true;
+    if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') return false;
+    if (!allowedHostPatterns.some((pattern) => pattern.test(resolved.hostname))) return false;
+
+    if (resolved.hostname === 'cdn.jsdelivr.net') {
+      return isAllowedJsdelivrPath(resolved.pathname);
+    }
+
+    if (resolved.hostname === 'cdn.babylonjs.com') {
+      return isAllowedBabylonjsCdnPath(resolved.pathname);
+    }
+
+    if (resolved.hostname === 'esm.sh') {
+      return isAllowedEsmShPath(resolved.pathname);
+    }
+
+    if (resolved.hostname === 'raw.githack.com' || resolved.hostname === 'cdn.statically.io') {
+      return isAllowedDictionaryPath(resolved.pathname);
+    }
+
+    if (resolved.hostname === 'cdnjs.cloudflare.com') {
+      return /^\/ajax\/libs\//i.test(resolved.pathname);
+    }
+
+    return true;
+  }
+
+  function blockedError(kind, target) {
+    const message = '[AtomicSecurity] Blocked ' + kind + ' request to ' + target;
+    try {
+      console.warn(message);
+    } catch (_error) {}
+    return new Error(message);
+  }
+
+  const originalFetch = window.fetch;
+  if (typeof originalFetch === 'function') {
+    window.fetch = function(input) {
+      const target =
+        typeof input === 'string'
+          ? input
+          : input && typeof input.url === 'string'
+            ? input.url
+            : String(input || '');
+
+      if (!isAllowedTarget(target)) {
+        return Promise.reject(blockedError('fetch', target));
+      }
+
+      return originalFetch.apply(this, arguments);
+    };
+  }
+
+  if (window.XMLHttpRequest && window.XMLHttpRequest.prototype) {
+    const originalOpen = window.XMLHttpRequest.prototype.open;
+    window.XMLHttpRequest.prototype.open = function(method, url) {
+      if (!isAllowedTarget(url)) {
+        throw blockedError('XMLHttpRequest', url);
+      }
+      return originalOpen.apply(this, arguments);
+    };
+  }
+
+  if (navigator && typeof navigator.sendBeacon === 'function') {
+    const originalSendBeacon = navigator.sendBeacon.bind(navigator);
+    navigator.sendBeacon = function(url, data) {
+      if (!isAllowedTarget(url)) {
+        blockedError('sendBeacon', url);
+        return false;
+      }
+      return originalSendBeacon(url, data);
+    };
+  }
+
+  if (window.WebSocket) {
+    const OriginalWebSocket = window.WebSocket;
+    window.WebSocket = function(url, protocols) {
+      if (!isAllowedTarget(url)) {
+        throw blockedError('WebSocket', url);
+      }
+      return protocols === undefined ? new OriginalWebSocket(url) : new OriginalWebSocket(url, protocols);
+    };
+    window.WebSocket.prototype = OriginalWebSocket.prototype;
+    window.WebSocket.CONNECTING = OriginalWebSocket.CONNECTING;
+    window.WebSocket.OPEN = OriginalWebSocket.OPEN;
+    window.WebSocket.CLOSING = OriginalWebSocket.CLOSING;
+    window.WebSocket.CLOSED = OriginalWebSocket.CLOSED;
+  }
+
+  if (window.EventSource) {
+    const OriginalEventSource = window.EventSource;
+    window.EventSource = function(url, config) {
+      if (!isAllowedTarget(url)) {
+        throw blockedError('EventSource', url);
+      }
+      return config === undefined ? new OriginalEventSource(url) : new OriginalEventSource(url, config);
+    };
+    window.EventSource.prototype = OriginalEventSource.prototype;
+  }
+})();</script><script>window.PLAYROOM_SKIN={"name": "Number Pop", "aliases": ["Math is Fun"], "backdrop": true, "material": "panels", "lightUI": false, "pattern": "chalkboard", "slug": "math-is-fun", "palette": ["#363349", "#8a789b", "#e69da8", "#e0b683", "#f5e6dd"]};</script><script>/* Rendering only: decorative materials, painted backdrops, and display titles. */
+(()=>{
+'use strict';const cfg=window.PLAYROOM_SKIN,images={},native={};if(!cfg)return;
+for(const [key,path] of Object.entries({dark:'scene-dark.svg',light:'scene-light.svg',hero:'hero.png'})){const im=new Image();im.src='assets/'+path;images[key]=im}
+const esc=s=>s.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+const aliases=[...new Set(cfg.aliases)].filter(s=>s&&s.length>3&&!/^\d+$/.test(s));
+function rename(value){if(typeof value!=='string'||value.toLowerCase().includes(cfg.name.toLowerCase()))return value;for(const old of aliases){const re=new RegExp(esc(old),'gi');if(re.test(value))return value.replace(re,cfg.name)}const normalized=value.toLowerCase().replace(/[^a-z0-9]/g,'');if(aliases.some(old=>normalized===old.toLowerCase().replace(/[^a-z0-9]/g,'')))return cfg.name;return value}
+function luminance(c){if(typeof c!=='string')return .1;let m=c.match(/^#([0-9a-f]{6})$/i);if(m)return parseInt(m[1].slice(0,2),16)*.00083+parseInt(m[1].slice(2,4),16)*.0028+parseInt(m[1].slice(4),16)*.00028;let rgb=c.match(/rgba?\(([^)]+)\)/);if(rgb){const x=rgb[1].split(',').map(Number);return (x[0]*.2126+x[1]*.7152+x[2]*.0722)/255}return c==='white'?1:0}
+const proto=CanvasRenderingContext2D.prototype;for(const k of ['fillRect','fillText','strokeText','drawImage'])native[k]=proto[k];
+proto.fillRect=function(x,y,w,h){native.fillRect.apply(this,arguments);const canvas=this.canvas;
+ if(['piano-dash-4x','piano-rush-4','pingpong'].includes(cfg.slug)&&canvas.isConnected&&w>8&&h>20&&w<canvas.width*.6&&h<canvas.height*.7){this.save();this.strokeStyle=cfg.palette[3];this.lineWidth=2;this.strokeRect(x+3,y+3,Math.max(1,w-6),Math.max(1,h-6));if(w>35){this.fillStyle=cfg.palette[4];this.globalAlpha=.25;native.fillRect.call(this,x+8,y+8,Math.max(1,w-16),4)}this.restore();}
+
+ if(false&&cfg.backdrop!==false&&canvas.isConnected&&canvas.width>200&&canvas.height>280&&Math.abs(w)>=canvas.width*.94&&Math.abs(h)>=canvas.height*.94&&x<=1&&y<=1&&this.globalAlpha>.98&&!(typeof this.fillStyle==='string'&&/rgba\([^)]*,\s*0\./.test(this.fillStyle))){
+  const im=images[(typeof this.fillStyle!=='string'?cfg.lightUI:luminance(this.fillStyle)>.6)?'light':'dark'];if(im.complete&&im.naturalWidth){this.save();this.globalAlpha=.48;native.drawImage.call(this,im,x,y,w,h);this.restore()}
+ }
+};
+for(const k of ['fillText','strokeText'])proto[k]=function(value,x,y,max){const renamed=rename(value);if(renamed!==value){const old=this.font;const width=this.measureText(renamed).width;const available=max||this.canvas.width*.9;if(width>available)this.font=this.font.replace(/([\d.]+)px/,(m,n)=>(Number(n)*available/width)+'px');const result=max===undefined?native[k].call(this,renamed,x,y):native[k].call(this,renamed,x,y,max);this.font=old;return result}return native[k].apply(this,arguments)};
+let material;const textureCache=new WeakMap();
+window.PlayroomSkin={
+ images,
+ texture(Ctor){if(textureCache.has(Ctor))return textureCache.get(Ctor);const value=new Ctor(this.material());value.needsUpdate=true;textureCache.set(Ctor,value);return value},
+ paint(ctx,x,y,w,h,kind='hero'){const im=images[kind];if(im?.complete&&im.naturalWidth){ctx.save();native.drawImage.call(ctx,im,x,y,w,h);ctx.restore()}},
+ material(){if(material)return material;material=document.createElement('canvas');material.width=128;material.height=128;const c=material.getContext('2d');c.fillStyle='#ffffff';native.fillRect.call(c,0,0,128,128);c.strokeStyle='#d5d5d5';c.lineWidth=2;
+if(cfg.material==='windows'){for(let y=8;y<128;y+=40)for(let x=9;x<128;x+=32){c.fillStyle='#c3c3c3';native.fillRect.call(c,x,y,20,27);c.fillStyle='#efefef';native.fillRect.call(c,x+2,y+2,16,8)}}
+else if(cfg.material==='grain'){for(let y=6;y<128;y+=11){c.beginPath();c.moveTo(0,y);c.bezierCurveTo(35,y-7,65,y+8,128,y);c.stroke()}}
+else if(cfg.material==='ceramic'){for(let y=0;y<128;y+=32)for(let x=0;x<128;x+=32){c.strokeRect(x+2,y+2,28,28);c.fillStyle='#eeeeee';native.fillRect.call(c,x+5,y+5,22,3)}}
+else{c.strokeRect(4,4,120,120);c.strokeRect(12,12,104,104);c.fillStyle='#e2e2e2';native.fillRect.call(c,54,0,20,128)}return material},
+};
+let pending=false;
+function refresh(){pending=false;const walk=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT,{acceptNode(n){return n.parentElement&&!n.parentElement.closest('script,style,code,pre,input,textarea')?NodeFilter.FILTER_ACCEPT:NodeFilter.FILTER_REJECT}});let n;while(n=walk.nextNode()){const next=rename(n.nodeValue);if(next!==n.nodeValue)n.nodeValue=next}}
+function ready(){document.title=cfg.name;refresh();new MutationObserver(()=>{if(!pending){pending=true;requestAnimationFrame(refresh)}}).observe(document.body,{subtree:true,childList:true,characterData:true});}
+if(document.readyState==='loading')addEventListener('DOMContentLoaded',ready,{once:true});else ready();
+})();
+</script>
+
+<html>
+  <head>
+<script src="../runtime/guest.js" data-game-id="5050-number-pop" data-ready="load"></script>
+<script>window.postMessage({__atomicBridge:true,type:'start'},location.origin);</script>
+    <script src="vendor/p5-1.4.2.min.js"></script>
+    
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+    <style>
+      body {
+        margin: 0;
+        padding: 0;
+        overflow: hidden;
+        touch-action: manipulation;
+        display: flex;
+        justify-content: center;
+        align-items: center;
+        min-height: 100vh;
+        background: #060508;
+      }
+      canvas {
+        display: block;
+        max-width: 100vw;
+        max-height: 100vh;
+        touch-action: manipulation;
+      }
+    </style>
+  <style id="playroom-art-style">:root{--playroom-ink:#363349;--playroom-accent:#e69da8;--playroom-gold:#e0b683}body{background-image:url('assets/scene-dark.svg');background-size:cover;background-position:center}button{border-radius:16px}button:focus-visible{outline:3px solid #e0b683;outline-offset:3px}#startScreen,#start-screen,#homeScreen,#home-screen,#mainMenu,#menu-screen,#menuScreen{background-image:linear-gradient(#363349aa,#363349dd),url('assets/scene-dark.svg');background-size:cover;background-position:center}</style><script>/* Explicit artwork calls from each game's real draw functions; no interception. */
+(()=>{const images={};for(const name of []){const im=new Image();im.src='assets/v4-'+name;images[name.replace(/\.svg$/,'')]=im;}
+const textures=new WeakMap();window.NewArt={images,texture(Ctor,key="material"){let cache=textures.get(Ctor);if(!cache){cache={};textures.set(Ctor,cache)}if(cache[key])return cache[key];const canvas=document.createElement("canvas");canvas.width=canvas.height=256;const c=canvas.getContext("2d");c.fillStyle="#fff";c.fillRect(0,0,256,256);const t=new Ctor(canvas),im=images[key];const draw=()=>{c.drawImage(im,0,0,256,256);t.needsUpdate=true};if(im?.complete&&im.naturalWidth)draw();else im?.addEventListener("load",draw,{once:true});cache[key]=t;return t;},phaser(scene,w,h){const im=images.scene;const draw=()=>{if(!scene.sys||!scene.sys.displayList)return;if(!scene.textures.exists("v4-scene"))scene.textures.addImage("v4-scene",im);scene.add.image(w/2,h/2,"v4-scene").setDisplaySize(w,h).setDepth(-900)};if(im?.complete&&im.naturalWidth)draw();else im?.addEventListener("load",draw,{once:true});},image(c,key,x,y,w,h){const im=images[key];if(im?.complete&&im.naturalWidth)c.drawImage(im,x,y,w,h)},bg(c,w,h){c.save();c.globalAlpha=1;const im=images.scene;if(im?.complete&&im.naturalWidth){const scale=Math.max(w/im.naturalWidth,h/im.naturalHeight),sw=w/scale,sh=h/scale;c.drawImage(im,(im.naturalWidth-sw)/2,(im.naturalHeight-sh)/2,sw,sh,0,0,w,h)}c.restore()}};})();
+</script><script>(()=>{
+const style=document.createElement('style');style.textContent=`.review-touch-pad{position:fixed;bottom:max(14px,env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);display:flex;gap:10px;z-index:90;touch-action:none}.review-touch-pad button{min-width:54px;height:52px;border:2px solid #f5e9c3;border-radius:16px;background:#173b51ed;color:#fff6db;font:700 22px Arial;box-shadow:0 3px 0 #091e30;padding:0 14px;touch-action:none;-webkit-user-select:none;user-select:none}.review-touch-pad button:active{background:#df9848;color:#142f44;transform:translateY(2px)}.review-touch-hint{position:fixed;left:50%;bottom:82px;transform:translateX(-50%);max-width:85vw;width:max-content;padding:7px 13px;border-radius:20px;background:#102b40df;color:#fff5d9;font:600 12px Arial;text-align:center;pointer-events:none;z-index:89}`;document.head.append(style);
+window.ReviewTouch={buttons(id,items,press,release,active){if(document.getElementById(id))return;const pad=document.createElement('div');pad.id=id;pad.className='review-touch-pad';pad.setAttribute('aria-label','Game controls');for(const [key,label,aria]of items){const b=document.createElement('button');b.type='button';b.textContent=label;b.setAttribute('aria-label',aria||label);b.onpointerdown=e=>{e.preventDefault();e.stopPropagation();b.setPointerCapture(e.pointerId);press(key)};for(const t of ['pointerup','pointercancel','lostpointercapture'])b.addEventListener(t,e=>{e.preventDefault();e.stopPropagation();release?.(key)});pad.append(b)}document.body.append(pad);if(active){const update=()=>pad.style.display=active()?'flex':'none';update();setInterval(update,200)}},hint(id,text){let p=document.getElementById(id);if(!p){p=document.createElement('div');p.id=id;p.className='review-touch-hint';document.body.append(p)}p.textContent=text;setTimeout(()=>p.remove(),7000)}};
+})();
+</script><style id="revision-5-design">html,body,canvas{touch-action:none!important;overscroll-behavior:none}</style><style id="revision-6-design">#number-touch{bottom:max(14px,env(safe-area-inset-bottom))!important;padding:7px 12px;border-radius:22px;background:#142e3ec9;border:1px solid #e9d59d55}</style><style id="revision-7-design">
+ #number-ready { position: fixed; z-index: 8; left: 50%; top: 48%; transform: translate(-50%, -50%); display: grid; gap: 6px; min-width: 196px; padding: 18px 30px; border: 1px solid #ffffff65; border-radius: 20px; background: #122d42ed; color: #fff; box-shadow: 0 8px 24px #08243330; font-family: Arial, sans-serif; text-align: center; cursor: pointer; touch-action: manipulation; }
+ #number-ready span { font-size: 11px; font-weight: 700; letter-spacing: 2px; color: #a9e6ee; }
+ #number-ready strong { font-size: 24px; line-height: 1.2; }
+ #number-ready:focus-visible { outline: 3px solid #ffc76c; outline-offset: 4px; }
+ #number-ready[hidden] { display: none; }
+ </style></head>
+  <body>
+    <script>
+      let spriteX, spriteY;
+      let currentState = "running"; // Default to running
+      let currentFrame = 0;
+      let lane = 1; // Start in middle lane (0: left, 1: middle, 2: right)
+      let baseWidth = 400; // Base game width (2:3 aspect = 400x600)
+      let baseHeight = 600; // Base game height
+      let scaleFactor = 1; // Responsive scaling factor
+      let scaledWidth, scaledHeight; // Actual canvas dimensions
+      const aspectRatio = 2 / 3; // 2:3 aspect ratio
+      // Larger touch zones for mobile - divide bottom area into 3 equal parts (scaled)
+      let touchZones = [];
+      const touchZoneHeightBase = 260; // Height of touch zone - increased further for easier tapping
+      let touchZoneHeight = 260; // Scaled height - increased further for easier tapping
+      const animationSpeed = 83.33; // ms per frame (5 frames at 60 FPS ≈ 83.33ms)
+      const spriteScale = 2; // Larger sprite
+      let frameWidth = 64; // 64x64 frames
+      let frameHeight = 64;
+      let numFrames = {
+        running: 8,
+        left: 8,
+        right: 8,
+        attack: 8,
+        dead: 7, // Player death animation
+        specialAttack: 8, // Special attack animation
+        enemy1: 6,
+        enemy2: 6,
+        enemy3: 6,
+        enemy1dead: 8,
+        enemy2dead: 8,
+        enemy3dead: 8,
+        enemy1atk: 8,
+        enemy2atk: 8,
+        enemy3atk: 8,
+      };
+      let imgs = {};
+      let powerUpImages = {}; // Store power-up images
+      let livesImage = null; // Lives image
+      // NEW: Level background images
+      let levelBackgrounds = {}; // Store level backgrounds
+      let targetX = null; // Target x-position for player movement
+      let moving = false; // Track if player is moving
+      let attacking = false; // Track if player is attacking
+      let attackLock = false; // Prevent double attacks
+      let playerDying = false; // Track if player is dying
+      let specialAttacking = false; // Track if special attack is active
+      let magnetActive = false; // Track if magnet effect is active
+      let fiftyFiftyActive = false; // Track if 50/50 is active
+      let freezeActive = false; // Track if freeze is active
+      let powerUpUsedThisRound = false; // Track if P, M, O, or F used this round
+      let powerUpsUsed = {
+        // Track which power-ups have been used permanently (once per game)
+        vampire: false,
+        magnet: false,
+        fiftyfifty: false,
+        freeze: false,
+      };
+
+      // NEW: Power-up unlock system for shop purchases
+      let powerUpUnlocked = {
+        vampire: false,
+        magnet: false,
+        fiftyfifty: false,
+        freeze: false,
+      };
+      let attackFrameCount = 0; // Track player attack time (ms)
+      let deathFrameCount = 0; // Track player death time (ms)
+      let specialAttackFrameCount = 0; // Track special attack time (ms)
+      let magnetPullTimer = 0; // Track duration of magnet pull (ms)
+      let fiftyFiftyTimer = 0; // Timer for 50/50 unlock
+      let freezeTimer = 0; // Timer for freeze duration
+      let popupTimer = 0; // Timer for power-up popup
+      let popupAlpha = 255; // Alpha for popup fade
+      let currentPopup = ""; // Current power-up popup text
+      let animationTimer = 0; // Accumulate time for player animation
+      let spawnPending = false; // Track if new enemies should spawn after player death
+      let clones = []; // Array for special attack clone
+      let magnetTargetEnemy = null; // Track enemy for magnet pull
+      let specialTargetEnemy = null; // Track enemy for special attack
+      let attackTriggeredThisFrame = false; // Prevent multiple triggers per frame
+      let actionLock = false; // Prevent actions during 50/50
+      let enemiesPassedPlayer = false; // Track if any enemy has passed the player
+      let showConcentricCircles = false; // Show concentric circles indicator
+      let circleTimer = 0; // Timer for concentric circles
+      const circleDuration = 1000; // 1 second
+      let circlePulse = 0; // NEW: For lively pulsing effect
+      let showTapCircle = false; // Show tap feedback circles
+      let tapCircleTimer = 0; // Timer for tap feedback
+      let tapCircleX = 0; // X position for tap feedback
+      let tapCircleY = 0; // Y position for tap feedback
+      const tapCircleDuration = 200; // 0.2 seconds
+
+
+      const moveSpeed = 0.216; // 20% faster (0.18 * 1.2)
+      const fallSpeed = 0.11875248; // Base speed for level 3+ (+20% from original)
+      const level1FallSpeed = 0.12995136; // 15% faster than original base for levels 1-2
+      const level2FallSpeed = 0.12995136; // 15% faster than original base for levels 1-2
+      const magnetSpeed = 0.419168; // Updated for new fallSpeed (3x new fallSpeed)
+      const magnetPullDuration = 250; // Duration of magnet pull (ms)
+      const fiftyFiftyDuration = 500; // Duration for 50/50 lock (ms)
+      const freezeDuration = 2000; // Duration for freeze (2 seconds)
+      const popupDuration = 1000; // Duration for power-up display (1 second)
+      let fallingSprites = []; // Array for falling enemy sprites
+      let question = ""; // Dynamic math question
+      let correctAnswer = 0;
+      let wrongAnswers = []; // Fixed wrong answers
+      let answers = []; // Combined answers
+      let showQuestion = false; // Track if question is shown
+      let enemiesSpawned = false; // Track if enemies have spawned
+      let gameReady = false; // Track if game is ready to start
+      let gameStarted = false; // Track if game has been started
+      let currentLevel = 1; // Current level (1 to 4)
+      let turnCount = 0; // Track number of enemy sets
+      let totalQuestionsAsked = 0; // Track total questions for level 4 pattern
+      let level4QuestionPattern = []; // Track question pattern for level 4
+      let showLevelPopup = false; // REMOVED: No more level popups
+      let levelPopupTimer = 0; // REMOVED: No more level popups
+      const levelPopupDuration = 2000; // REMOVED: No more level popups
+      const attackRangeY = 80; // Vertical range for automatic attack (pixels)
+      const playerHitThreshold = 20; // How close enemy needs to be to trigger player death
+      let score = 0; // Player score
+      let lives = 2; // FIXED: Changed from 3 to 2 lives
+      let isFirstTurnLevel1 = true; // Track if this is first turn of level 1
+      let gameOver = false; // Track game over state
+
+      // NEW: Start screen interactive elements
+      let startScreen = {
+        question: "1+1=?",
+        correctAnswer: 2,
+        wrongAnswer: 1,
+        answerButtons: [
+          {
+            text: "1",
+            x: 0,
+            y: 0,
+            w: 120,
+            h: 60,
+            isCorrect: false,
+          },
+          {
+            text: "2",
+            x: 0,
+            y: 0,
+            w: 120,
+            h: 60,
+            isCorrect: true,
+          },
+        ],
+      };
+
+      // ENHANCED: Variables for Level 4 word puzzle tracking
+      let questionType = ""; // Track current question type for level 4
+      let wordPuzzle = null; // Store word puzzle data for level 4
+      let lastQuestionType = ""; // Track last question type to prevent back-to-back words
+      let wordCountLevel4 = 0; // Track word puzzles used in current level 4
+      let firstLevel4WordShown = false; // Track if first ATOMIC word has been shown
+
+      // UPDATED: Full word pool including ATOMIC - random selection
+      let wordsDatabase = [
+        // ATOMIC now in regular pool - appears randomly
+        { word: "BLOOM", positions: [0, 2, 3, 4] }, // _EMIX, R_MIX, REM_X, REMI_
+        // TRICKIER CHALLENGING WORDS - more difficult but solvable
+        { word: "CRYPT", positions: [0, 2, 3] }, // _RYPT, C_YPT, CRY_T
+        { word: "QUICK", positions: [1, 3, 4] }, // Q_UICK, QUI_K, QUIC_
+        { word: "VIXEN", positions: [0, 2, 4] }, // _IXEN, V_XEN, VIX_N
+        { word: "JAZZY", positions: [1, 3, 4] }, // J_AZZY, JAZ_Y, JAZZ_
+        { word: "WHIRL", positions: [0, 2, 3] }, // _HIRL, W_IRL, WHI_L
+        { word: "GLOOM", positions: [1, 3, 4] }, // G_LOOM, GLO_M, GLOO_
+        { word: "KNACK", positions: [0, 2, 4] }, // _NACK, K_NACK, KNA_K
+        { word: "PLUCK", positions: [1, 3, 4] }, // P_LUCK, PLU_K, PLUC_
+        { word: "SWIFT", positions: [0, 2, 3] }, // _WIFT, S_IFT, SWI_T
+        { word: "BLUFF", positions: [1, 3, 4] }, // B_LUFF, BLU_F, BLUF_
+        { word: "GRUFF", positions: [0, 2, 4] }, // _RUFF, G_RUFF, GRU_F
+        { word: "SNIFF", positions: [1, 3, 4] }, // S_NIFF, SNI_F, SNIF_
+        { word: "TRICK", positions: [0, 2, 3] }, // _RICK, T_RICK, TRI_K
+        { word: "CLASH", positions: [1, 3, 4] }, // C_LASH, CLA_H, CLAS_
+        { word: "DWARF", positions: [0, 2, 4] }, // _WARF, D_WARF, DWA_F
+        { word: "FLICK", positions: [1, 3, 4] }, // F_LICK, FLI_K, FLIC_
+        { word: "GLINT", positions: [0, 2, 3] }, // _LINT, G_LINT, GLI_T
+        { word: "HUNCH", positions: [1, 3, 4] }, // H_UNCH, HUN_H, HUNC_
+        { word: "KNAVE", positions: [0, 2, 4] }, // _NAVE, K_NAVE, KNA_E
+        { word: "MIRTH", positions: [1, 3, 4] }, // M_IRTH, MIR_H, MIRT_
+        // Word Atomic - slightly altered challenging words
+        { word: "ZESTY", positions: [0, 2, 3] }, // _ESTY, Z_STY, ZES_Y
+        { word: "TWIRL", positions: [1, 3, 4] }, // T_WIRL, TWI_L, TWIR_
+        { word: "SQUAD", positions: [0, 2, 4] }, // _QUAD, S_QUAD, SQU_D
+        { word: "PRONG", positions: [1, 3, 4] }, // P_RONG, PRO_G, PRON_
+        { word: "CLUMP", positions: [0, 2, 3] }, // _LUMP, C_LUMP, CLU_P
+        { word: "DRINK", positions: [1, 3, 4] }, // D_RINK, DRI_K, DRIN_
+        { word: "FLUNG", positions: [0, 2, 4] }, // _LUNG, F_LUNG, FLU_G
+        { word: "GRIND", positions: [1, 3, 4] }, // G_RIND, GRI_D, GRIN_
+        { word: "PLUNK", positions: [0, 2, 3] }, // _LUNK, P_LUNK, PLU_K
+        { word: "SHRUG", positions: [1, 3, 4] }, // S_HRUG, SHR_G, SHRUG
+        { word: "THRUM", positions: [0, 2, 4] }, // _HRUM, T_HRUM, THR_M
+        { word: "WHISK", positions: [1, 3, 4] }, // W_HISK, WHI_K, WHIS_
+      ];
+
+      // Base lane positions (will be scaled)
+      const baseLanePositions = [100, 200, 300];
+
+      // PMOF Button configuration - Base values (will be scaled)
+      let powerUpButtons = [];
+      const baseButtonSize = 50;
+      let buttonSize = 50; // Scaled button size
+      const buttonSpacingBase = 15; // Base spacing
+      let buttonSpacing = 15; // Scaled spacing
+      const buttonStartYBase = 260; // Lowered position to center vertically (same for locked & unlocked)
+      let buttonStartY = 260; // Scaled start Y
+
+      // NEW: Central big power-up button for locked state
+      let centralPowerUpButton = null;
+
+      // NEW: Enhanced Audio System with Background Music
+      let audioContext = null;
+      let sounds = {};
+      let soundBuffers = {};
+      let masterVolume = 0.7; // Overall volume control (0.0 to 1.0) for SFX
+      let bgMusicVolume = 0.25; // Background music volume (much quieter than SFX)
+      let isMuted = false; // NEW: Track mute state for SDK
+
+      // NEW: Background music variables
+      let bgMusicSource = null;
+      let bgMusicGain = null;
+      let musicStarted = false;
+      let musicShouldBePlaying = false;
+
+      // Initialize Web Audio API
+      function initAudio() {
+        // Create audio context
+        if (!audioContext) {
+          audioContext = new (window.AudioContext || window.webkitAudioContext)();
+        }
+
+        // Preload all sounds
+        preloadSounds();
+      }
+
+      function preloadSounds() {
+        // Sound URLs
+        const soundUrls = {
+          freeze:
+            "vendor/number-pop-32.wav",
+          fiftyfifty:
+            "vendor/number-pop-37.wav",
+          magnet:
+            "vendor/number-pop-35.wav",
+          attack:
+            "vendor/number-pop-40.mp3",
+          vampire:
+            "vendor/number-pop-36.wav",
+          wrong:
+            "vendor/number-pop-42.wav",
+          // NEW: Background music
+          background:
+            "vendor/number-pop-19.mp3",
+        };
+
+        // Load each sound
+        Object.keys(soundUrls).forEach((key) => {
+          loadSound(soundUrls[key], key);
+        });
+      }
+
+      function loadSound(url, name) {
+        fetch(url)
+          .then((response) => response.arrayBuffer())
+          .then((arrayBuffer) => {
+            return audioContext.decodeAudioData(arrayBuffer);
+          })
+          .then((audioBuffer) => {
+            soundBuffers[name] = audioBuffer;
+            console.log(`Sound loaded: ${name}`);
+
+            // NEW: Start background music after it's loaded and game is ready
+            if (name === "background" && gameStarted && gameReady && !musicStarted && !isMuted) {
+              setTimeout(() => startBackgroundMusic(), 100); // Small delay to ensure everything is ready
+            }
+          })
+          .catch((error) => {
+            console.error(`Failed to load sound ${name}:`, error);
+          });
+      }
+
+      // NEW: Background music functions
+      function startBackgroundMusic() {
+        if (
+          musicStarted ||
+          !soundBuffers.background ||
+          !audioContext ||
+          !gameReady ||
+          !gameStarted ||
+          gameOver ||
+          isMuted
+        ) {
+          return;
+        }
+
+        try {
+          // Create looping background music source
+          bgMusicSource = audioContext.createBufferSource();
+          bgMusicSource.buffer = soundBuffers.background;
+          bgMusicSource.loop = true; // Loop indefinitely
+
+          // Create gain node for volume control
+          bgMusicGain = audioContext.createGain();
+          bgMusicGain.gain.setValueAtTime(bgMusicVolume, audioContext.currentTime); // Quiet background volume
+
+          // Connect audio graph
+          bgMusicSource.connect(bgMusicGain);
+          bgMusicGain.connect(audioContext.destination);
+
+          // Start playing
+          bgMusicSource.start(0);
+          musicStarted = true;
+          musicShouldBePlaying = true;
+
+          console.log("🎵 Background music started - Looping during gameplay");
+        } catch (error) {
+          console.error("Failed to start background music:", error);
+        }
+      }
+
+      function stopBackgroundMusic(fadeOut = true) {
+        if (!bgMusicSource || !bgMusicGain) return;
+
+        try {
+          if (fadeOut) {
+            // Fade out over 1 second for smooth transition
+            bgMusicGain.gain.linearRampToValueAtTime(0, audioContext.currentTime + 1);
+            setTimeout(() => {
+              if (bgMusicSource) {
+                bgMusicSource.stop();
+                bgMusicSource.disconnect();
+                bgMusicGain.disconnect();
+                bgMusicSource = null;
+                bgMusicGain = null;
+                musicStarted = false;
+                musicShouldBePlaying = false;
+              }
+            }, 1000);
+          } else {
+            // Immediate stop
+            bgMusicSource.stop();
+            bgMusicSource.disconnect();
+            bgMusicGain.disconnect();
+            bgMusicSource = null;
+            bgMusicGain = null;
+            musicStarted = false;
+            musicShouldBePlaying = false;
+          }
+
+          console.log("🎵 Background music stopped");
+        } catch (error) {
+          console.error("Error stopping background music:", error);
+        }
+      }
+
+      function updateBackgroundMusic() {
+        // Check if music should be playing during gameplay
+        let shouldPlayMusic = gameStarted && gameReady && !gameOver && !isMuted;
+
+        if (shouldPlayMusic && !musicShouldBePlaying) {
+          // Start music when entering gameplay
+          musicShouldBePlaying = true;
+          if (soundBuffers.background && !musicStarted) {
+            startBackgroundMusic();
+          }
+        } else if (!shouldPlayMusic && musicShouldBePlaying) {
+          // Stop music when leaving gameplay (game over, start screen, etc.)
+          musicShouldBePlaying = false;
+          if (musicStarted) {
+            stopBackgroundMusic(true); // Fade out smoothly
+          }
+        }
+
+        // Ensure music restarts if it somehow stopped during gameplay
+        if (shouldPlayMusic && musicShouldBePlaying && !musicStarted && soundBuffers.background) {
+          startBackgroundMusic();
+        }
+      }
+
+      // NEW: SDK mute handling
+      function setMuted(muted) {
+        isMuted = muted;
+        console.log(`Audio ${isMuted ? "muted" : "unmuted"}`);
+
+        if (isMuted && musicStarted) {
+          stopBackgroundMusic(false);
+        } else if (!isMuted && gameStarted && gameReady && soundBuffers.background && !musicStarted) {
+          startBackgroundMusic();
+        }
+      }
+
+      function playSound(name, volume = 1.0, pitch = 1.0) {
+        if (!audioContext || !soundBuffers[name] || isMuted) {
+          if (!isMuted) console.log(`Sound ${name} not ready`);
+          return;
+        }
+
+        // Resume audio context if suspended (mobile browsers often suspend on page load)
+        if (audioContext.state === "suspended") {
+          audioContext.resume();
+        }
+
+        const source = audioContext.createBufferSource();
+        source.buffer = soundBuffers[name];
+
+        // Apply pitch shift
+        if (pitch !== 1.0) {
+          const playbackRate = source.playbackRate.value;
+          source.playbackRate.value = playbackRate * pitch;
+        }
+
+        // Apply volume (SFX volume - louder than background music)
+        const gainNode = audioContext.createGain();
+        gainNode.gain.setValueAtTime(masterVolume * volume, audioContext.currentTime);
+        source.connect(gainNode);
+        gainNode.connect(audioContext.destination);
+
+        // Play the sound
+        source.start(0);
+
+        // Clean up after sound finishes
+        source.onended = () => {
+          source.disconnect();
+          gainNode.disconnect();
+        };
+
+        console.log(`Playing sound: ${name} (volume: ${volume}, pitch: ${pitch})`);
+      }
+
+      function stopAllSounds() {
+        // This is more complex with Web Audio API, but we can fade out master volume
+        if (audioContext) {
+          masterVolume = 0;
+          setTimeout(() => {
+            masterVolume = 0.7; // Restore volume after a short delay
+          }, 1000);
+        }
+      }
+
+      // NEW: Atomic SDK Integration
+      function initAtomicGuestSDK() {
+        if (window.AtomicGuestSDK) {
+          console.log("Atomic SDK detected");
+
+          window.AtomicGuestSDK.onPlayAgain(() => {
+            console.log("Atomic SDK: Play again requested");
+            restartGame();
+          });
+
+          window.AtomicGuestSDK.onToggleMute((isMuted) => {
+            console.log(`Atomic SDK: Mute toggled - ${isMuted ? "muted" : "unmuted"}`);
+            setMuted(isMuted);
+          });
+
+          // NEW: Listen for shop purchases (one-time unlock power-ups)
+          console.log("🔧 Setting up purchase listeners...");
+
+          // Primary listener
+          if (typeof window.AtomicGuestSDK.onPurchase === "function") {
+            window.AtomicGuestSDK.onPurchase((purchase) => {
+              console.log("🛒 [onPurchase] Shop purchase received:", JSON.stringify(purchase));
+              handlePurchaseEvent(purchase);
+            });
+            console.log("✅ Registered window.AtomicGuestSDK.onPurchase listener");
+          } else {
+            console.log("window.AtomicGuestSDK.onPurchase not available");
+          }
+
+          // Fallback listener used by many Atomic versions
+          if (typeof window.AtomicGuestSDK.onShopItemPurchased === "function") {
+            window.AtomicGuestSDK.onShopItemPurchased((item) => {
+              console.log("🛒 [onShopItemPurchased] received:", JSON.stringify(item));
+              handlePurchaseEvent(item);
+            });
+            console.log("✅ Registered window.AtomicGuestSDK.onShopItemPurchased listener");
+          }
+
+          // Extra safety: listen on the global window for Atomic events
+          window.addEventListener("atomicpurchase", (e) => {
+            console.log("🛒 Global atomicpurchase event received:", e.detail || e);
+            unlockAllPowerUps();
+          });
+
+          // Final fallback: poll for purchase every 2 seconds after game starts
+          let purchaseCheckInterval = setInterval(() => {
+            if (window.AtomicGuestSDK && typeof window.AtomicGuestSDK.hasPurchased === "function") {
+              Promise.resolve(window.AtomicGuestSDK.hasPurchased("powerups")).then((owned) => {
+                if (owned === true && !powerUpUnlocked.vampire) {
+                  console.log("✅ Polling detected PowerUps ownership - unlocking!");
+                  unlockAllPowerUps();
+                }
+              }).catch(() => {});
+            } else if (window.AtomicGuestSDK && typeof window.AtomicGuestSDK.getItemPurchaseCount === "function") {
+              const count = window.AtomicGuestSDK.getItemPurchaseCount("powerups");
+              if (count > 0 && !powerUpUnlocked.vampire) {
+                console.log("✅ getItemPurchaseCount detected PowerUps - unlocking!");
+                unlockAllPowerUps();
+              }
+            }
+          }, 2000);
+
+          console.log("Atomic SDK: Event handlers registered");
+        } else {
+          console.log("Atomic SDK not available");
+        }
+      }
+
+      // NEW: Check if game is ready and send ready signal
+      function checkAndSendReadySignal() {
+        if (!window.AtomicGuestSDK) {
+          console.log("Atomic SDK: Not available");
+          return;
+        }
+
+        // Check if we have enough core assets loaded
+        let coreImagesLoaded = Object.keys(imgs).length >= 10;
+        let backgroundsLoaded = Object.keys(levelBackgrounds).length >= 3;
+        let powerUpsLoaded = Object.keys(powerUpImages).length >= 3;
+        let livesLoaded = livesImage !== null;
+
+        if (coreImagesLoaded && backgroundsLoaded && powerUpsLoaded && livesLoaded) {
+          try {
+            window.AtomicGuestSDK.ready();
+            console.log("✅ Atomic SDK: READY signal sent - Core assets loaded!");
+          } catch (error) {
+            console.error("Atomic SDK: Error sending ready signal:", error);
+          }
+        } else {
+          // Retry after 500ms if not ready yet
+          console.log("Atomic SDK: Still loading assets, retrying...");
+          setTimeout(checkAndSendReadySignal, 500);
+        }
+      }
+
+      // NEW: Haptic feedback wrapper
+      function triggerHaptic() {
+        if (
+          window.AtomicGuestSDK &&
+          window.AtomicGuestSDK.singlePlayer &&
+          window.AtomicGuestSDK.singlePlayer.actions.hapticFeedback
+        ) {
+          window.AtomicGuestSDK.singlePlayer.actions.hapticFeedback();
+          console.log("Haptic feedback triggered");
+        }
+      }
+
+      // NEW: Game over with Atomic SDK
+      function endGameWithSDK() {
+        if (window.AtomicGuestSDK && window.AtomicGuestSDK.singlePlayer && window.AtomicGuestSDK.singlePlayer.actions && window.AtomicGuestSDK.singlePlayer.actions.gameOver) {
+          window.AtomicGuestSDK.singlePlayer.actions.gameOver({ score: score });
+          console.log(`Atomic SDK: Game over with score ${score}`);
+        } else if (window.AtomicGuestSDK && window.AtomicGuestSDK.gameOver) {
+          window.AtomicGuestSDK.gameOver({ score: score });
+          console.log(`Atomic SDK: Game over with score ${score}`);
+        }
+      }
+
+      // NEW: Restart game function for SDK
+      function restartGame() {
+        console.log("Restarting game via SDK");
+        initializeGame();
+        gameStarted = true;
+        gameReady = true;
+        spawnFallingSprites();
+        // Music will restart automatically when gameplay resumes
+      }
+
+      function preload() {
+        // NEW: Load level backgrounds FIRST
+        levelBackgrounds.level1_2 = loadImage(
+          "assets/v4-asset-00.png",
+        );
+        levelBackgrounds.level3 = loadImage(
+          "assets/v4-asset-01.png",
+        );
+        levelBackgrounds.level4 = loadImage(
+          "assets/v4-asset-02.png",
+        );
+
+        // Level 1 player sprites
+        imgs.level1_running = loadImage(
+          "vendor/number-pop-39.png",
+        );
+        imgs.level1_left = loadImage(
+          "vendor/number-pop-33.png",
+        );
+        imgs.level1_right = loadImage(
+          "vendor/number-pop-38.png",
+        );
+        imgs.level1_attack = loadImage(
+          "vendor/number-pop-20.png",
+        );
+        imgs.level1_dead = loadImage(
+          "vendor/number-pop-21.png",
+        );
+        // Level 2 player sprites
+        imgs.level2_running = loadImage(
+          "vendor/number-pop-03.png",
+        );
+        imgs.level2_left = loadImage(
+          "vendor/number-pop-05.png",
+        );
+        imgs.level2_right = loadImage(
+          "vendor/number-pop-06.png",
+        );
+        imgs.level2_attack = loadImage(
+          "vendor/number-pop-04.png",
+        );
+        imgs.level2_dead = loadImage(
+          "vendor/number-pop-02.png",
+        );
+        // Level 3 player sprites
+        imgs.level3_running = loadImage(
+          "vendor/number-pop-09.png",
+        );
+        imgs.level3_left = loadImage(
+          "vendor/number-pop-11.png",
+        );
+        imgs.level3_right = loadImage(
+          "vendor/number-pop-08.png",
+        );
+        imgs.level3_attack = loadImage(
+          "vendor/number-pop-10.png",
+        );
+        imgs.level3_dead = loadImage(
+          "vendor/number-pop-07.png",
+        );
+        // Level 4 player sprites
+        imgs.level4_running = loadImage(
+          "vendor/number-pop-14.png",
+        );
+        imgs.level4_left = loadImage(
+          "vendor/number-pop-16.png",
+        );
+        imgs.level4_right = loadImage(
+          "vendor/number-pop-13.png",
+        );
+        imgs.level4_attack = loadImage(
+          "vendor/number-pop-15.png",
+        );
+        imgs.level4_dead = loadImage(
+          "vendor/number-pop-12.png",
+        );
+        // Special attack sprite
+        imgs.specialAttack = loadImage(
+          "vendor/number-pop-17.png",
+        );
+        // Enemy sprites
+        imgs.enemy1 = loadImage(
+          "vendor/number-pop-22.png",
+        );
+        imgs.enemy2 = loadImage(
+          "vendor/number-pop-25.png",
+        );
+        imgs.enemy3 = loadImage(
+          "vendor/number-pop-28.png",
+        );
+        imgs.enemy1dead = loadImage(
+          "vendor/number-pop-24.png",
+        );
+        imgs.enemy2dead = loadImage(
+          "vendor/number-pop-27.png",
+        );
+        imgs.enemy3dead = loadImage(
+          "vendor/number-pop-30.png",
+        );
+        imgs.enemy1atk = loadImage(
+          "vendor/number-pop-23.png",
+        );
+        imgs.enemy2atk = loadImage(
+          "vendor/number-pop-26.png",
+        );
+        imgs.enemy3atk = loadImage(
+          "vendor/number-pop-29.png",
+        );
+
+        // Load power-up images
+        powerUpImages.vampire = loadImage(
+          "vendor/number-pop-41.png",
+        );
+        powerUpImages.magnet = loadImage(
+          "vendor/number-pop-34.png",
+        );
+        powerUpImages.fiftyfifty = loadImage(
+          "vendor/number-pop-01.png",
+        );
+        powerUpImages.freeze = loadImage(
+          "vendor/number-pop-31.png",
+        );
+
+        // Load lives image
+        livesImage = loadImage(
+          "vendor/number-pop-18.png",
+        );
+      }
+
+      async function setup() {
+        // Initialize audio system
+        initAudio();
+
+        // Initialize Atomic SDK
+        initAtomicGuestSDK();
+
+        // Wait for Atomic SDK to be ready before accessing gameInfo
+        if (window.AtomicGuestSDK && window.AtomicGuestSDK.ready) {
+          try {
+            await window.AtomicGuestSDK.ready();
+            console.log("Atomic SDK ready - view context:", window.AtomicGuestSDK.gameInfo?.viewContext);
+          } catch (error) {
+            console.error("Error waiting for Atomic SDK ready:", error);
+          }
+        }
+
+        // NEW: Start checking for ready signal after assets load
+        setTimeout(() => {
+          console.log("Starting Atomic SDK ready check...");
+          checkAndSendReadySignal();
+        }, 1000);
+
+        // Calculate responsive dimensions maintaining 2:3 aspect ratio
+        calculateCanvasSize();
+        createCanvas(scaledWidth, scaledHeight);
+
+        // Initialize game with scaled positions
+        initializeGame();
+
+        // Set first turn flag
+        isFirstTurnLevel1 = true;
+
+        // Initialize start screen answer buttons
+        updateStartScreenButtons();
+
+        // NEW: Enhanced user interaction handler for audio
+        document.addEventListener(
+          "click",
+          function enableAudio() {
+            if (audioContext && audioContext.state === "suspended") {
+              audioContext
+                .resume()
+                .then(() => {
+                  console.log("Audio context resumed - Ready for gameplay sounds");
+
+                  // Start background music if game is already running
+                  if (gameStarted && gameReady && soundBuffers.background && !musicStarted && !isMuted) {
+                    startBackgroundMusic();
+                  }
+                })
+                .catch((err) => {
+                  console.error("Failed to resume audio context:", err);
+                });
+            }
+            document.removeEventListener("click", enableAudio);
+          },
+          { once: true },
+        );
+
+        // NEW: Handle touch events for mobile audio activation
+        document.addEventListener(
+          "touchstart",
+          function enableAudioTouch() {
+            if (audioContext && audioContext.state === "suspended") {
+              audioContext.resume().then(() => {
+                console.log("Audio context resumed via touch");
+                if (gameStarted && gameReady && soundBuffers.background && !musicStarted && !isMuted) {
+                  startBackgroundMusic();
+                }
+              });
+            }
+            document.removeEventListener("touchstart", enableAudioTouch);
+          },
+          { once: true },
+        );
+      }
+
+      async function windowResized() {
+        // Wait for Atomic SDK to be ready before accessing gameInfo
+        if (window.AtomicGuestSDK && window.AtomicGuestSDK.ready) {
+          try {
+            await window.AtomicGuestSDK.ready();
+          } catch (error) {
+            console.error("Error waiting for Atomic SDK ready in windowResized:", error);
+          }
+        }
+        
+        // Recalculate and resize canvas when window changes
+        calculateCanvasSize();
+        resizeCanvas(scaledWidth, scaledHeight);
+
+        // Update all scaled values
+        updateScaledValues();
+        spriteY = scaledHeight - ((frameHeight * spriteScale) / 2) * scaleFactor - Math.max(104, 24 * scaleFactor);
+        updateStartScreenButtons();
+      }
+
+      function calculateCanvasSize() {
+        // Let Atomic SDK determine the view context - don't manually check
+        const gameInfo = window.AtomicGuestSDK ? window.AtomicGuestSDK.gameInfo : null;
+        const isFullScreen = gameInfo && gameInfo.viewContext === "full_screen";
+        const inset = gameInfo && gameInfo.contentSafeAreaInset ? gameInfo.contentSafeAreaInset : { top: 0, right: 0, bottom: 0, left: 0 };
+
+        let availableWidth = windowWidth;
+        let availableHeight = windowHeight;
+
+        if (isFullScreen) {
+          // In full_screen, use full viewport but we'll respect insets for HUD only
+          scaledWidth = availableWidth;
+          scaledHeight = availableHeight;
+          scaleFactor = Math.min(availableWidth / baseWidth, availableHeight / baseHeight);
+        } else {
+          // In feed, maintain original 2:3 letterboxed behavior
+          let widthBasedHeight = availableWidth * (3 / 2);
+          let heightBasedWidth = availableHeight * (2 / 3);
+          if (widthBasedHeight <= availableHeight) {
+            scaledWidth = availableWidth;
+            scaledHeight = widthBasedHeight;
+            scaleFactor = availableWidth / baseWidth;
+          } else {
+            scaledHeight = availableHeight;
+            scaledWidth = heightBasedWidth;
+            scaleFactor = availableHeight / baseHeight;
+          }
+        }
+      }
+
+      // FIXED: Game over now shows current level background only
+      function drawGameOverBackground() {
+        // Draw the current level background without any overlay
+        drawLevelBackground();
+      }
+
+      // NEW: Function to draw the appropriate level background
+      function drawLevelBackground() {
+        let bgKey;
+        if (currentLevel === 1 || currentLevel === 2) {
+          bgKey = "level1_2";
+        } else if (currentLevel === 3) {
+          bgKey = "level3";
+        } else if (currentLevel === 4) {
+          bgKey = "level4";
+        }
+
+        let bgImg = levelBackgrounds[bgKey];
+        if (bgImg) {
+          // Scale and position background to fill canvas while maintaining aspect ratio
+          let bgScale = max(scaledWidth / bgImg.width, scaledHeight / bgImg.height);
+          let bgScaledWidth = bgImg.width * bgScale;
+          let bgScaledHeight = bgImg.height * bgScale;
+          let bgX = (scaledWidth - bgScaledWidth) / 2;
+          let bgY = (scaledHeight - bgScaledHeight) / 2;
+
+          // Draw background with full brightness (no tint for game over)
+          image(bgImg, bgX, bgY, bgScaledWidth, bgScaledHeight);
+        } else {
+          // Fallback to solid color if background fails to load
+          let bgColor =
+            currentLevel === 1
+              ? color(100, 150, 200) // Light blue for level 1
+              : currentLevel === 2
+                ? color(150, 100, 200) // Purple for level 2
+                : currentLevel === 3
+                  ? color(200, 100, 50) // Orange for level 3
+                  : color(50, 100, 150); // Dark blue for level 4
+          background(bgColor);
+        }
+      }
+
+      function initializeGame() {
+        // Scale all base values
+        updateScaledValues();
+
+        // Initialize player position
+        spriteX = getScaledLanePosition(lane); // Start at middle lane
+        spriteY = scaledHeight - ((frameHeight * spriteScale) / 2) * scaleFactor - Math.max(104, 24 * scaleFactor); // Ensure full player sprite visibility
+
+        // Initialize PMOF buttons
+        initPowerUpButtons();
+
+        // FIXED: Initialize with 2 lives instead of 3
+        lives = 2;
+
+        // Reset game state
+        gameOver = false;
+        gameReady = false;
+        gameStarted = false;
+        const readyPrompt = document.getElementById("number-ready");
+        if (readyPrompt) readyPrompt.hidden = false;
+        currentLevel = 1;
+        turnCount = 0;
+        score = 0;
+
+        // Reset level tracking
+        wordCountLevel4 = 0;
+        lastQuestionType = "";
+        totalQuestionsAsked = 0;
+        level4QuestionPattern = [];
+        firstLevel4WordShown = false;
+
+        // Reset all other game states
+        fallingSprites = [];
+        showQuestion = false;
+        enemiesSpawned = false;
+        spawnPending = false;
+        magnetActive = false;
+        fiftyFiftyActive = false;
+        freezeActive = false;
+        fiftyFiftyTimer = 0;
+        freezeTimer = 0;
+        magnetTargetEnemy = null;
+        actionLock = false;
+        attackLock = false;
+        attackTriggeredThisFrame = false;
+        currentPopup = "";
+        popupAlpha = 255;
+        popupTimer = 0;
+
+        // NEW: Reset background music state
+        musicShouldBePlaying = false;
+        if (musicStarted) {
+          stopBackgroundMusic(false); // Stop immediately on restart
+        }
+
+        // Reset power-ups
+        powerUpsUsed = { vampire: false, magnet: false, fiftyfifty: false, freeze: false };
+        powerUpUnlocked = { vampire: true, magnet: true, fiftyfifty: true, freeze: true };
+        powerUpButtons.forEach((button) => {
+          button.pressed = false;
+          button.visible = true;
+          button.locked = false;
+        });
+
+        // Hide central lock button since power-ups are free by default
+        if (centralPowerUpButton) {
+          centralPowerUpButton.visible = false;
+          centralPowerUpButton.locked = false;
+        }
+      }
+
+      // NEW: Dedicated function to check purchase status (called on every restart)
+      function checkPowerUpPurchaseStatus() {
+        if (!window.AtomicGuestSDK) return;
+
+        console.log("🔍 Checking PowerUps purchase status on restart...");
+
+        // Check hasPurchased
+        if (typeof window.AtomicGuestSDK.hasPurchased === "function") {
+          Promise.resolve(window.AtomicGuestSDK.hasPurchased("powerups"))
+            .then((owned) => {
+              if (owned === true && !powerUpUnlocked.vampire) {
+                console.log("✅ Purchase detected via hasPurchased - unlocking permanently");
+                unlockAllPowerUps();
+              }
+            })
+            .catch((err) => console.error("hasPurchased check error:", err));
+        }
+
+        // Check getItemPurchaseCount
+        if (typeof window.AtomicGuestSDK.getItemPurchaseCount === "function") {
+          const count = window.AtomicGuestSDK.getItemPurchaseCount("powerups");
+          if (count > 0 && !powerUpUnlocked.vampire) {
+            console.log("✅ Purchase detected via getItemPurchaseCount - unlocking permanently");
+            unlockAllPowerUps();
+          }
+        }
+      }
+
+      function updateStartScreenButtons() {
+        const insets = getSafeAreaInsets();
+
+        // Position answer buttons with better spacing below the big question
+        let buttonWidth = 130 * scaleFactor;
+        let buttonHeight = 72 * scaleFactor;
+        let buttonSpacing = 55 * scaleFactor;
+        let totalButtonWidth = buttonWidth * 2 + buttonSpacing;
+        let startX = (scaledWidth - totalButtonWidth) / 2;
+
+        // Wrong answer button (left)
+        startScreen.answerButtons[0].x = startX;
+        startScreen.answerButtons[0].y = scaledHeight * 0.68 + insets.bottom * 0.2;
+        startScreen.answerButtons[0].w = buttonWidth;
+        startScreen.answerButtons[0].h = buttonHeight;
+
+        // Correct answer button (right)
+        startScreen.answerButtons[1].x = startX + buttonWidth + buttonSpacing;
+        startScreen.answerButtons[1].y = scaledHeight * 0.68 + insets.bottom * 0.2;
+        startScreen.answerButtons[1].w = buttonWidth;
+        startScreen.answerButtons[1].h = buttonHeight;
+      }
+
+      function getScaledLanePosition(laneIndex) {
+        return baseLanePositions[laneIndex] * scaleFactor;
+      }
+
+      function initPowerUpButtons() {
+        let buttonY = buttonStartY; // Start with M position
+
+        powerUpButtons = [
+          {
+            // M - Magnet (now first button)
+            x: scaledWidth - buttonSize - 20 * scaleFactor,
+            y: buttonY,
+            w: buttonSize,
+            h: buttonSize,
+            imageKey: "magnet",
+            hoverColor: [160, 160, 160],
+            inactiveColor: [64, 64, 64], // Dimmed overlay color when used
+            pressed: false,
+            action: "magnet",
+            visible: true,
+            locked: false
+          },
+          {
+            // P - Vampire (moved UP above M)
+            x: scaledWidth - buttonSize - 20 * scaleFactor,
+            y: buttonY - buttonSize - buttonSpacing, // Above M with proper spacing
+            w: buttonSize,
+            h: buttonSize,
+            imageKey: "vampire",
+            hoverColor: [180, 20, 20],
+            inactiveColor: [70, 0, 0], // Dimmed overlay color when used
+            pressed: false,
+            action: "vampire",
+            visible: true,
+            locked: false
+          },
+          {
+            // O - 50/50
+            x: scaledWidth - buttonSize - 20 * scaleFactor,
+            y: buttonY + buttonSize + buttonSpacing,
+            w: buttonSize,
+            h: buttonSize,
+            imageKey: "fiftyfifty",
+            hoverColor: [255, 50, 177],
+            inactiveColor: [128, 10, 74], // Dimmed overlay color when used
+            pressed: false,
+            action: "fiftyfifty",
+            visible: true,
+            locked: false
+          },
+          {
+            // F - Freeze
+            x: scaledWidth - buttonSize - 20 * scaleFactor,
+            y: buttonY + (buttonSize + buttonSpacing) * 2,
+            w: buttonSize,
+            h: buttonSize,
+            imageKey: "freeze",
+            hoverColor: [50, 164, 255],
+            inactiveColor: [15, 72, 128], // Dimmed overlay color when used
+            pressed: false,
+            action: "freeze",
+            visible: true,
+            locked: false
+          },
+        ];
+
+        // Initialize central big button (unused now that power-ups are free)
+        centralPowerUpButton = {
+          x: scaledWidth - buttonSize * 1.2 - 20 * scaleFactor,
+          y: buttonStartYBase * scaleFactor - (buttonSize * 0.6),
+          w: buttonSize * 1.2,
+          h: buttonSize * 1.2,
+          imageKey: "vampire",
+          hoverColor: [255, 215, 0],
+          pressed: false,
+          visible: false,
+          locked: false,
+          isCentral: true,
+        };
+      }
+
+      function updateButtonPositions() {
+        const insets = getSafeAreaInsets();
+        let buttonY = buttonStartY + insets.top * 0.3; // Slight adjustment for top safe area in fullscreen
+
+        powerUpButtons[0].x = scaledWidth - buttonSize - 20 * scaleFactor - insets.right;
+        powerUpButtons[0].y = buttonY;
+        powerUpButtons[1].x = scaledWidth - buttonSize - 20 * scaleFactor - insets.right;
+        powerUpButtons[1].y = buttonY - buttonSize - buttonSpacing;
+        powerUpButtons[2].x = scaledWidth - buttonSize - 20 * scaleFactor - insets.right;
+        powerUpButtons[2].y = buttonY + buttonSize + buttonSpacing;
+        powerUpButtons[3].x = scaledWidth - buttonSize - 20 * scaleFactor - insets.right;
+        powerUpButtons[3].y = buttonY + (buttonSize + buttonSpacing) * 2;
+
+        // Update central button position - keep it on the right
+        if (centralPowerUpButton) {
+          centralPowerUpButton.x = scaledWidth - buttonSize * 1.2 - 20 * scaleFactor - insets.right;
+          centralPowerUpButton.y = buttonStartYBase * scaleFactor - (buttonSize * 0.6) + insets.top * 0.2;
+          centralPowerUpButton.w = buttonSize * 1.2;
+          centralPowerUpButton.h = buttonSize * 1.2;
+        }
+      }
+
+      // NEW: Unlock ALL power-ups (called from shop when one-time purchase is made)
+      function unlockAllPowerUps() {
+        console.log("🔓 unlockAllPowerUps() called - unlocking everything");
+
+        powerUpUnlocked = { vampire: true, magnet: true, fiftyfifty: true, freeze: true };
+
+        // Update all buttons
+        for (let button of powerUpButtons) {
+          button.locked = false;
+          button.visible = true;
+          console.log(`   Unlocked button: ${button.action}`);
+        }
+
+        // Hide central button when unlocked
+        if (centralPowerUpButton) {
+          centralPowerUpButton.visible = false;
+          centralPowerUpButton.locked = false;
+        }
+
+        // Force immediate redraw of buttons
+        console.log("✅ All power-ups unlocked permanently via one-time shop purchase!");
+
+        // Extra safety: force button positions and redraw
+        updateButtonPositions();
+      }
+
+      // NEW: Centralized purchase handler
+      function handlePurchaseEvent(purchase) {
+        console.log("🛒 handlePurchaseEvent called with:", JSON.stringify(purchase));
+
+        let slug = "";
+        let name = "";
+
+        if (typeof purchase === "string") {
+          slug = purchase;
+        } else if (purchase) {
+          slug = purchase.slug || (purchase.item && purchase.item.slug) || purchase.itemId || "";
+          name = purchase.name || (purchase.item && purchase.item.name) || "";
+        }
+
+        console.log(`Extracted - slug: "${slug}", name: "${name}"`);
+
+        if (
+          slug === "powerups" ||
+          slug === "PowerUps" ||
+          slug.toLowerCase() === "powerups" ||
+          name.toLowerCase().includes("power") ||
+          name.toLowerCase().includes("unlock")
+        ) {
+          console.log("✅ PowerUps one-time purchase detected! Unlocking all power-ups...");
+          unlockAllPowerUps();
+        } else {
+          console.log("❌ Purchase does not match PowerUps (slug/name mismatch)");
+        }
+      }
+
+      function updateTouchZones() {
+        // Recalculate touch zones based on current scaled width
+        touchZones[0] = { x: 0, width: scaledWidth / 3, lane: 0 };
+        touchZones[1] = { x: scaledWidth / 3, width: scaledWidth / 3, lane: 1 };
+        touchZones[2] = { x: (scaledWidth * 2) / 3, width: scaledWidth / 3, lane: 2 };
+      }
+
+      // FIXED: Draw power-up buttons with images - TRANSPARENT BACKGROUND
+      function drawButton(button, mouseX, mouseY, isMobile) {
+        // NEW: Only draw if button is visible
+        if (!button.visible) return false;
+
+        let hovering = false;
+        if (!isMobile) {
+          // Mouse hover detection for desktop
+          hovering =
+            mouseX >= button.x && mouseX <= button.x + button.w && mouseY >= button.y && mouseY <= button.y + button.h;
+        }
+
+        // Determine button state
+        let isInactive = button.action && powerUpsUsed[button.action];
+        let isLocked = button.locked === true;
+        let isPressed = button.pressed;
+
+        // Draw button border - dimmed if locked or used
+        noFill();
+        stroke(255, 255, 255, (isInactive || isLocked) ? 80 : 255);
+        strokeWeight(3 * scaleFactor);
+        rect(button.x, button.y, button.w, button.h, 8 * scaleFactor);
+
+        // Draw power-up image
+        let img = powerUpImages[button.imageKey];
+        if (img) {
+          let imgScale = (button.w * 0.75) / img.width;
+          let imgWidth = img.width * imgScale * scaleFactor;
+          let imgHeight = img.height * imgScale * scaleFactor;
+          let imgX = button.x + (button.w - imgWidth) / 2;
+          let imgY = button.y + (button.h - imgHeight) / 2;
+
+          if (isInactive || isLocked) {
+            tint(90, 90, 90, 160);
+          } else if (hovering && isPressed) {
+            tint(255, 255, 255, 200);
+          } else if (hovering) {
+            tint(255, 255, 255, 255);
+          } else {
+            tint(255, 255, 255, 220);
+          }
+
+          image(img, imgX, imgY, imgWidth, imgHeight);
+          noTint();
+        }
+
+        // Draw LOCK overlay if locked
+        if (isLocked) {
+          // Dark semi-transparent overlay
+          fill(0, 0, 0, 140);
+          noStroke();
+          rect(button.x, button.y, button.w, button.h, 8 * scaleFactor);
+
+          // Big lock symbol (text-based)
+          fill(255, 220, 60);
+          textAlign(CENTER, CENTER);
+          textSize(button.isCentral ? 42 * scaleFactor : 32 * scaleFactor);
+          textStyle(BOLD);
+          text("🔒", button.x + button.w / 2, button.y + button.h / 2 + 2 * scaleFactor);
+        }
+
+        return hovering;
+      }
+
+      // NEW: Draw start screen answer buttons
+      function drawStartScreenAnswerButtons(mouseX, mouseY) {
+        let isMobile = isMobileDevice();
+
+        for (let button of startScreen.answerButtons) {
+          let hovering = false;
+          if (!isMobile) {
+            hovering =
+              mouseX >= button.x &&
+              mouseX <= button.x + button.w &&
+              mouseY >= button.y &&
+              mouseY <= button.y + button.h;
+          }
+
+          // Button colors - correct is green, wrong is red
+          let buttonColor = button.isCorrect
+            ? hovering
+              ? [100, 200, 100]
+              : [50, 150, 50]
+            : hovering
+              ? [200, 100, 100]
+              : [150, 50, 50];
+
+          // Draw button background
+          fill(buttonColor);
+          stroke(255);
+          strokeWeight(3 * scaleFactor);
+          rect(button.x, button.y, button.w, button.h, 10 * scaleFactor);
+
+          // Button text
+          fill(255);
+          noStroke();
+          textAlign(CENTER, CENTER);
+          textSize(24 * scaleFactor);
+          textFont("Arial");
+          textStyle(BOLD);
+          text(button.text, button.x + button.w / 2, button.y + button.h / 2);
+
+          // Update hover state for desktop
+          if (!isMobile) {
+            button.pressed = hovering && mouseIsPressed;
+          }
+        }
+      }
+
+      // REMOVED: drawLives() function - lives are now hidden during gameplay
+
+      function isMobileDevice() {
+        return /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
+      }
+
+      // NEW: Draw music credit at bottom left
+      function drawMusicCredit() {
+        if (!gameStarted) {
+          const insets = getSafeAreaInsets();
+          // Only show on start screen
+          fill(200, 200, 200, 180); // Semi-transparent gray
+          noStroke();
+          textAlign(LEFT, BOTTOM);
+          textSize(12 * scaleFactor); // Small but readable
+          textFont("Arial");
+          textStyle(NORMAL);
+          text("Music by Eric Matyas", 10 * scaleFactor + insets.left, scaledHeight - 10 * scaleFactor - insets.bottom);
+        }
+      }
+
+      // UPDATED: Draw start screen with improved spacing and new "THIS" layout
+      function beginNumberPop() {
+        if (gameStarted || !document.querySelector('canvas')) return;
+        gameStarted = true;
+        gameReady = true;
+        document.getElementById('number-ready').hidden = true;
+        spawnFallingSprites();
+        if (soundBuffers.background && !musicStarted && !isMuted) {
+          setTimeout(() => startBackgroundMusic(), 500);
+        }
+        triggerHaptic();
+      }
+
+      function drawStartScreen() {
+
+        // Show the actual level and player while waiting for the first input.
+        // Do not advance timers, spawn enemies or run gameplay in this preview.
+        drawLevelBackground();
+        push();
+        noTint();
+        const playerImg = imgs[`level${currentLevel}_running`];
+        image(playerImg,
+          spriteX - frameWidth * spriteScale * scaleFactor / 2,
+          spriteY - frameHeight * spriteScale * scaleFactor / 2,
+          frameWidth * spriteScale * scaleFactor,
+          frameHeight * spriteScale * scaleFactor,
+          0, 0, frameWidth, frameHeight);
+        for (const button of powerUpButtons) {
+          drawButton(button, -1, -1, isMobileDevice());
+        }
+        pop();
+
+}
+
+      // FIXED: Enhanced concentric circles - SMALLER but LIVELY with pulsing animation
+      function drawConcentricCircles() {
+        if (!showConcentricCircles) return;
+
+        circleTimer += deltaTime;
+        circlePulse += deltaTime * 0.02; // NEW: Animate pulsing effect
+
+        if (circleTimer > circleDuration) {
+          showConcentricCircles = false;
+          circleTimer = 0;
+          circlePulse = 0;
+          return;
+        }
+
+        // FIXED: Draw circles at player level (bottom of screen) and only for left/right lanes
+        let playerLevelY = scaledHeight - ((frameHeight * spriteScale) / 2) * scaleFactor - 20 * scaleFactor; // Player level
+        let baseCircleSize = 40 * scaleFactor; // SMALLER base size for touch targets
+        let fadeAlpha = map(circleTimer, 0, circleDuration, 255, 0); // Fade out over time
+
+        // Draw only left and right lane circles at player level
+        for (let laneIndex of [0, 2]) {
+          // Only left (0) and right (2) lanes
+          let circleX = getScaledLanePosition(laneIndex);
+
+          // NEW: Lively pulsing effect - 3 concentric circles with different pulse phases
+          for (let i = 0; i < 3; i++) {
+            let pulseOffset = i * (TWO_PI / 3); // Offset each ring's pulse
+            let pulsePhase = circlePulse + pulseOffset;
+
+            // Pulsing size animation (sin wave)
+            let pulseScale = 1 + sin(pulsePhase) * 0.3; // 30% size variation
+            let ringSize = baseCircleSize * pulseScale + i * 10 * scaleFactor; // Increasing size with pulse
+
+            // Dynamic alpha with pulse (brighter when pulsing larger)
+            let pulseAlpha = fadeAlpha * (0.7 + sin(pulsePhase) * 0.3); // Vary brightness with pulse
+
+            stroke(255, 255, 0, pulseAlpha); // Yellow color with dynamic alpha
+            strokeWeight(2 * scaleFactor + sin(pulsePhase) * 0.5 * scaleFactor); // Pulsing stroke weight
+            noFill();
+
+            // FIXED: Position at player level (bottom) with slight bounce
+            let bounceY = playerLevelY + sin(circlePulse * 2 + i) * 2 * scaleFactor; // Subtle bounce effect
+            circle(circleX, bounceY, ringSize);
+          }
+        }
+
+        noStroke();
+      }
+
+      function drawTapCircle() {
+        if (!showTapCircle) return;
+
+        tapCircleTimer += deltaTime;
+        if (tapCircleTimer > tapCircleDuration) {
+          showTapCircle = false;
+          tapCircleTimer = 0;
+          return;
+        }
+
+        let baseCircleSize = 40 * scaleFactor; // Same size as start circles
+        let fadeAlpha = map(tapCircleTimer, 0, tapCircleDuration, 255, 0); // Fade out
+        let pulsePhase = tapCircleTimer * 0.02; // Pulse animation
+
+        // Draw 3 concentric circles with pulse
+        for (let i = 0; i < 3; i++) {
+          let pulseOffset = i * (TWO_PI / 3);
+          let pulseScale = 1 + sin(pulsePhase + pulseOffset) * 0.3;
+          let ringSize = baseCircleSize * pulseScale + i * 10 * scaleFactor;
+          let pulseAlpha = fadeAlpha * (0.7 + sin(pulsePhase + pulseOffset) * 0.3);
+
+          stroke(255, 255, 0, pulseAlpha); // Yellow like start circles
+          strokeWeight(2 * scaleFactor + sin(pulsePhase + pulseOffset) * 0.5 * scaleFactor);
+          noFill();
+
+          let bounceY = tapCircleY + sin(pulsePhase * 2 + i) * 2 * scaleFactor;
+          circle(tapCircleX, bounceY, ringSize);
+        }
+
+        noStroke();
+      }
+
+      // FIXED: Generate math questions - LEVEL 3 ONLY MULTIPLICATION/DIVISION with CLOSE answers
+      function generateQuestion() {
+        totalQuestionsAsked++;
+        questionType = "math"; // Default to math
+
+        // FIXED: LEVEL 1-2: Simple addition/subtraction - NO x - x EVER
+        if (currentLevel === 1 || currentLevel === 2) {
+          let a = floor(random(1, 10));
+          let b = floor(random(1, 10));
+          let operation = random(["+", "-"]);
+
+          if (operation === "+") {
+            question = `${a}+${b}=?`;
+            correctAnswer = a + b;
+          } else {
+            // Ensure first number is always strictly larger
+            let x = floor(random(3, 12));
+            let y = floor(random(1, x));
+            question = `${x}-${y}=?`;
+            correctAnswer = x - y;
+          }
+
+          // FIXED: LEVEL 3: ONLY multiplication and division with close answer gaps
+        } else if (currentLevel === 3) {
+          let operation = random(["x", "/"]);
+
+          if (operation === "x") {
+            // Multiplication - keep numbers small for reasonable answers
+            let a = floor(random(2, 8)); // 2-7
+            let b = floor(random(2, 6)); // 2-5
+            question = `${a}x${b}=?`;
+            correctAnswer = a * b;
+          } else {
+            // Division - ensure perfect division
+            // Find factors that divide evenly
+            let product = floor(random(6, 24)); // 6-23 range for reasonable numbers
+            let factors = [];
+
+            // Find factor pairs
+            for (let i = 2; i <= Math.sqrt(product); i++) {
+              if (product % i === 0) {
+                factors.push([i, product / i]);
+              }
+            }
+
+            if (factors.length > 0) {
+              let factorPair = random(factors);
+              let a = factorPair[0];
+              let b = factorPair[1];
+              question = `${product}/${a}=?`;
+              correctAnswer = b;
+            } else {
+              // Fallback to multiplication if no good division found
+              let a = floor(random(2, 8));
+              let b = floor(random(2, 6));
+              question = `${a}x${b}=?`;
+              correctAnswer = a * b;
+            }
+          }
+
+          // FIXED: LEVEL 4: Complex operations (a+b×c, b×c+a, a-b×c, etc.) with 1 word every 4 questions
+        } else if (currentLevel === 4) {
+          // FIXED: Pattern: 3 math questions, then 1 word question (every 4th question)
+          let questionIndexInLevel4 = totalQuestionsAsked % 4;
+
+          if (questionIndexInLevel4 === 0 && totalQuestionsAsked > 1) {
+            // Every 4th question: Word puzzle
+            questionType = "word";
+            generateWordPuzzle();
+            return;
+          } else {
+            // Math questions: Use complex operations a+b×c, b×c+a, a-b×c, etc.
+            let a = floor(random(2, 12));
+            let b = floor(random(2, 8));
+            let c = floor(random(2, 6));
+
+            // FIXED: Random complex operation patterns for level 4
+            let operationPatterns = [
+              () => {
+                // a + b × c
+                question = `${a}+${b}x${c}=?`;
+                correctAnswer = a + b * c;
+              },
+              () => {
+                // b × c + a
+                question = `${b}x${c}+${a}=?`;
+                correctAnswer = b * c + a;
+              },
+              () => {
+                // a - b × c  (never allow x - x or result <= 0)
+                let product = b * c;
+                let aa = product + floor(random(4, 9)); // always make first number larger
+                question = `${aa}-${b}x${c}=?`;
+                correctAnswer = aa - product;
+              },
+              () => {
+                // a × b - c  (never allow 0 or negative)
+                let product = a * b;
+                let cc = floor(random(1, product));
+                question = `${a}x${b}-${cc}=?`;
+                correctAnswer = product - cc;
+              },
+              () => {
+                // (a + b) × c
+                question = `(${a}+${b})x${c}=?`;
+                correctAnswer = (a + b) * c;
+              },
+              () => {
+                // b × (a - c)  (ensure positive result)
+                if (a > c) {
+                  question = `${b}x(${a}-${c})=?`;
+                  correctAnswer = b * (a - c);
+                } else {
+                  question = `${b}x(${c}-${a})=?`;
+                  correctAnswer = b * (c - a);
+                }
+              },
+            ];
+
+            // Select random pattern
+            let selectedPattern = random(operationPatterns);
+            selectedPattern();
+          }
+        }
+
+        // FIXED: Generate CLOSE wrong answers (within 2-3 of correct answer)
+        wrongAnswers = [];
+        let usedNumbers = new Set([correctAnswer]);
+
+        // Generate 2 unique wrong answers within close range
+        let attempts = 0;
+        while (wrongAnswers.length < 2 && attempts < 20) {
+          // Prevent infinite loop
+          let offset = floor(random(-3, 4)); // -3 to +3 range
+          let wrong = correctAnswer + offset;
+
+          // Ensure positive numbers and not equal to correct answer
+          if (wrong > 0 && wrong !== correctAnswer && !usedNumbers.has(wrong)) {
+            wrongAnswers.push(wrong);
+            usedNumbers.add(wrong);
+          }
+          attempts++;
+        }
+
+        // Fallback if we couldn't find close enough numbers
+        if (wrongAnswers.length < 2) {
+          // Try a wider range but still reasonable
+          while (wrongAnswers.length < 2) {
+            let wrong = floor(random(Math.max(1, correctAnswer - 5), correctAnswer + 6));
+            if (wrong !== correctAnswer && !usedNumbers.has(wrong)) {
+              wrongAnswers.push(wrong);
+              usedNumbers.add(wrong);
+            }
+          }
+        }
+
+        // Combine and shuffle answers
+        answers = [correctAnswer, ...wrongAnswers];
+        answers = shuffleArray(answers);
+
+        console.log(
+          `Level ${currentLevel} Question #${totalQuestionsAsked}: "${question}" = ${correctAnswer} (${questionType})`,
+        );
+        console.log(
+          `Close answers: ${answers.join(", ")} (gaps: ${Math.abs(answers[0] - correctAnswer)}, ${Math.abs(answers[1] - correctAnswer)}, ${Math.abs(answers[2] - correctAnswer)})`,
+        );
+      }
+
+      // FIXED: Generate unique letter answers for word puzzles
+      function generateUniqueLetterAnswers(correctLetter, word) {
+        let usedLetters = new Set([correctLetter]);
+        let availableLetters = "";
+
+        // Create pool of letters excluding the correct one and letters in the word
+        for (let i = 65; i <= 90; i++) {
+          // A-Z
+          let letter = String.fromCharCode(i);
+          if (letter !== correctLetter && !word.includes(letter)) {
+            availableLetters += letter;
+          }
+        }
+
+        let wrongAnswers = [];
+
+        // Generate 2 unique wrong answers
+        for (let i = 0; i < 2; i++) {
+          if (availableLetters.length > 0) {
+            let randomIndex = floor(random(availableLetters.length));
+            let wrongLetter = availableLetters[randomIndex];
+            wrongAnswers.push(wrongLetter);
+            availableLetters = availableLetters.replace(wrongLetter, "");
+            usedLetters.add(wrongLetter);
+          } else {
+            // Fallback: use any letter not already used
+            let randomLetter = String.fromCharCode(65 + floor(random(26))); // A-Z
+            if (!usedLetters.has(randomLetter)) {
+              wrongAnswers.push(randomLetter);
+              usedLetters.add(randomLetter);
+            }
+          }
+        }
+
+        return shuffleArray([correctLetter, ...wrongAnswers]);
+      }
+
+      function shuffleArray(array) {
+        let shuffled = [...array];
+        for (let i = shuffled.length - 1; i > 0; i--) {
+          let j = floor(random(i + 1));
+          [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+        }
+        return shuffled;
+      }
+
+      // UPDATED: Generate word puzzle for level 4 - RANDOM from full pool including ATOMIC
+      function generateWordPuzzle() {
+        questionType = "word";
+
+        // FIXED: Add safety check for empty database
+        if (wordsDatabase.length === 0) {
+          console.error("Word database is empty!");
+          throw new Error("No words available");
+        }
+
+        // Randomly select from FULL word pool including ATOMIC
+        let wordIndex = floor(random(0, wordsDatabase.length));
+        let wordData = wordsDatabase[wordIndex];
+        let word = wordData.word;
+
+        console.log(`Level 4: Random word puzzle - ${word}`);
+
+        // FIXED: Safety check for empty positions array
+        if (!wordData.positions || wordData.positions.length === 0) {
+          console.error(`No positions available for word: ${word}`);
+          throw new Error("No positions available");
+        }
+
+        // Randomly select missing position
+        let missingPos = random(wordData.positions);
+
+        // Create the puzzle string with missing letter
+        let puzzleString = "";
+        for (let i = 0; i < word.length; i++) {
+          if (i === missingPos) {
+            puzzleString += "_";
+          } else {
+            puzzleString += word[i];
+          }
+        }
+
+        // Store puzzle data
+        wordPuzzle = {
+          original: word,
+          puzzle: puzzleString,
+          missingPos: missingPos,
+          correctLetter: word[missingPos],
+        };
+
+        question = puzzleString;
+        correctAnswer = word[missingPos]; // The missing letter
+
+        // Generate UNIQUE wrong answers using helper function
+        answers = generateUniqueLetterAnswers(correctAnswer, word);
+
+        console.log(`Level 4 Word Puzzle #${totalQuestionsAsked}: ${question} -> ${word} (missing: ${correctAnswer})`);
+      }
+
+      // FIXED: drawBackgroundQuestion - completely static, never affected by powerUpUnlocked or player movement
+      function drawBackgroundQuestion() {
+        if (!showQuestion || !gameReady || fallingSprites.length === 0 || gameOver) return;
+
+        let questionY = scaledHeight * 0.5;
+        let questionSize = 55 * scaleFactor;
+
+        textAlign(CENTER, CENTER);
+        textFont("Impact");
+        textStyle(BOLD);
+
+        // Always the same clean semi-transparent white - no outline, no shadow, no pulsing
+        // Explicitly reset drawing state to prevent power-up/enemy text styles (stroke) from leaking
+        noStroke();
+        fill(255, 255, 255, 120);
+        textSize(questionSize);
+        text(question, scaledWidth / 2, questionY);
+      }
+
+      function getCurrentFallSpeed() {
+        // Match enemy travel time across feed and full_screen.
+        // Taller screens need a proportionally faster fall so enemies reach the warrior
+        // in about the same amount of time as the compressed view.
+        let baseSpeed = currentLevel === 1 || currentLevel === 2 ? level1FallSpeed : fallSpeed;
+        let travelTimeMatch = scaledHeight / baseHeight;
+        travelTimeMatch = constrain(travelTimeMatch, 1, 1.9);
+        return baseSpeed * scaleFactor * travelTimeMatch;
+      }
+
+      function spawnFallingSprites() {
+        fallingSprites = [];
+        enemiesPassedPlayer = false; // Reset when spawning new enemies
+        showQuestion = false; // Prevent question flash
+        generateQuestion(); // New question per turn
+
+        // FIXED: Reset word counter when entering level 4
+        if (currentLevel === 4 && turnCount === 1) {
+          wordCountLevel4 = 0;
+          lastQuestionType = "";
+          totalQuestionsAsked = 0;
+          level4QuestionPattern = [];
+          firstLevel4WordShown = false;
+        }
+
+        let availableLanes = [0, 1, 2]; // Lane indices
+        availableLanes = availableLanes.sort(() => Math.random() - 0.5); // Shuffle lanes
+        let answerAssignments = answers; // Already shuffled in generateQuestion and guaranteed unique
+        let types = ["enemy1", "enemy2", "enemy3"];
+        for (let i = 0; i < 3; i++) {
+          let sprite = {
+            x: getScaledLanePosition(availableLanes[i]),
+            y: 0,
+            type: types[i],
+            frame: 0,
+            speed: getCurrentFallSpeed(), // Use level-appropriate speed
+            answer: answerAssignments[i],
+            state: "walking", // walking, dying, attacking
+            deathFrameCount: 0,
+            attackFrameCount: 0,
+            animationTimer: 0, // Accumulate time for enemy animation
+          };
+          fallingSprites.push(sprite);
+        }
+        turnCount++;
+
+        // Show concentric circles ONLY for first turn of level 1
+        if (currentLevel === 1 && isFirstTurnLevel1) {
+          console.log("First turn of Level 1 - showing concentric circles");
+          showConcentricCircles = true;
+          circleTimer = 0;
+          circlePulse = 0;
+          isFirstTurnLevel1 = false; // Only show once
+        }
+
+        enemiesSpawned = true;
+        gameReady = true; // Game is ready after spawning enemies
+
+        // Reset round-specific states
+        powerUpUsedThisRound = false;
+        fiftyFiftyActive = false;
+        fiftyFiftyTimer = 0;
+        freezeActive = false;
+        freezeTimer = 0;
+        actionLock = false;
+        attackLock = false; // Reset attack lock
+        attackTriggeredThisFrame = false;
+        showQuestion = true; // Show question after spawning
+
+        // NEW: For 50/50 power-up with word puzzles, remove one wrong letter enemy
+        if (fiftyFiftyActive && questionType === "word") {
+          for (let i = fallingSprites.length - 1; i >= 0; i--) {
+            if (fallingSprites[i].answer !== correctAnswer) {
+              fallingSprites.splice(i, 1);
+              break;
+            }
+          }
+        }
+
+        console.log(`Level ${currentLevel} Turn ${turnCount}: ${questionType} question - "${question}"`);
+        console.log(`Answers: ${answers.join(", ")} - All unique!`);
+        if (questionType === "word") {
+          console.log(`Word puzzle: ${wordPuzzle.puzzle} -> ${wordPuzzle.original} (missing: ${correctAnswer})`);
+        }
+      }
+
+      function getTargetLaneFromTouch(touchX, currentLane) {
+        // FIXED: More lenient touch detection for mobile - larger hit areas
+        let leftLaneEnd = scaledWidth * 0.4;
+        let rightLaneStart = scaledWidth * 0.6;
+
+        if (touchX < leftLaneEnd && currentLane !== 0) {
+          return 0; // Left lane
+        } else if (touchX > rightLaneStart && currentLane !== 2) {
+          return 2; // Right lane
+        } else if (currentLane !== 1) {
+          return 1; // Middle lane
+        }
+
+        return -1; // No movement
+      }
+
+      function getMovementAnimation(targetLane, currentLane) {
+        if (targetLane < currentLane) return "left";
+        if (targetLane > currentLane) return "right";
+        return "running";
+      }
+
+window.AtomicGuestSDK.registerProgressProbe(() => ({playing: !!(gameStarted && gameReady && !gameOver && !playerDying && !attacking && !specialAttacking && !magnetActive), controlling: false, score: score}));
+      function markPowerUpUsed(powerUpAction) {
+        // Mark this power-up as permanently used
+        powerUpsUsed[powerUpAction] = true;
+window.AtomicGuestSDK.progressAction();
+
+        // NEW: Hide the corresponding button
+        for (let button of powerUpButtons) {
+          if (button.action === powerUpAction) {
+            button.visible = false;
+            console.log(`${powerUpAction.toUpperCase()} power-up used and button hidden!`);
+            break;
+          }
+        }
+
+        console.log(`${powerUpAction.toUpperCase()} power-up used permanently!`);
+      }
+
+      // UPDATED: 50/50 Power-up with sound effect and haptic
+      function fiftyFiftyPowerUp() {
+        if (powerUpsUsed.fiftyfifty || powerUpUsedThisRound) return; // Already used permanently or this round
+
+        // Play sound effect
+        playSound("fiftyfifty", 0.8, 1.0);
+        triggerHaptic(); // NEW: Haptic feedback
+
+        // Find and remove one wrong answer enemy
+        for (let i = fallingSprites.length - 1; i >= 0; i--) {
+          if (fallingSprites[i].answer !== correctAnswer) {
+            fallingSprites.splice(i, 1);
+            break;
+          }
+        }
+
+        powerUpUsedThisRound = true;
+        fiftyFiftyActive = true;
+        fiftyFiftyTimer = 0; // Start timer
+        showQuestion = true; // Keep question visible
+        markPowerUpUsed("fiftyfifty"); // Mark as permanently used and hide button
+
+        console.log(`50/50 activated for ${questionType}! Timer started.`);
+      }
+
+      // UPDATED: Freeze Power-up with sound effect and haptic
+      function freezePowerUp() {
+        if (powerUpsUsed.freeze || powerUpUsedThisRound) return; // Already used permanently or this round
+
+        // Play sound effect
+        playSound("freeze", 0.7, 0.9);
+        triggerHaptic(); // NEW: Haptic feedback
+
+        powerUpUsedThisRound = true;
+        freezeActive = true;
+        freezeTimer = 0; // Start timer
+
+        // Freeze all enemies immediately
+        for (let sprite of fallingSprites) {
+          sprite.speed = 0;
+        }
+
+        markPowerUpUsed("freeze"); // Mark as permanently used and hide button
+
+        console.log("Freeze activated! Enemies frozen for 2 seconds.");
+      }
+
+      // FIXED: Vampire power-up - DON'T HIDE QUESTION
+      function vampirePowerUp() {
+        if (powerUpsUsed.vampire || powerUpUsedThisRound) return; // Already used permanently or this round
+
+        // Play sound effect
+        playSound("vampire", 0.9, 1.1);
+        triggerHaptic(); // NEW: Haptic feedback
+
+        specialAttacking = true;
+        specialAttackFrameCount = 0;
+        // FIXED: DON'T hide question - keep showQuestion = true
+        powerUpUsedThisRound = true;
+
+        clones = [];
+        // Find correct enemy and FREEZE IT IMMEDIATELY
+        let correctEnemy = null;
+        for (let sprite of fallingSprites) {
+          if (sprite.answer === correctAnswer) {
+            correctEnemy = sprite;
+            // FREEZE THE TARGET ENEMY - stop it from moving completely
+            correctEnemy.speed = 0;
+            correctEnemy.state = "frozen"; // Special state for vampire target
+            correctEnemy.frozenY = correctEnemy.y; // Store current position
+            console.log(`Vampire attack: Target enemy frozen at Y: ${correctEnemy.y} (Answer: ${correctAnswer})`);
+            break;
+          }
+        }
+
+        // NEW: Remove all wrong enemies immediately
+        for (let i = fallingSprites.length - 1; i >= 0; i--) {
+          if (fallingSprites[i] !== correctEnemy) {
+            console.log(`Vampire attack: Wrong enemy removed (Answer: ${fallingSprites[i].answer})`);
+            fallingSprites.splice(i, 1);
+          }
+        }
+
+        if (correctEnemy) {
+          specialTargetEnemy = correctEnemy;
+          clones.push({
+            x: correctEnemy.x,
+            y: spriteY,
+            targetY: correctEnemy.y,
+            frame: 0,
+            animationTimer: 0,
+            visible: true, // Ensure visible by default
+          });
+          console.log(
+            `Vampire special attack activated - clone moving to frozen enemy (target answer: ${correctAnswer})`,
+          );
+        }
+
+        markPowerUpUsed("vampire"); // Mark as permanently used and hide button
+      }
+
+      function magnetPowerUp() {
+        if (powerUpsUsed.magnet || powerUpUsedThisRound) return; // Already used permanently or this round
+
+        // Play sound effect
+        playSound("magnet", 0.6, 0.8);
+        triggerHaptic(); // NEW: Haptic feedback
+
+        magnetActive = true;
+        magnetPullTimer = 0;
+        // FIXED: DON'T hide question - keep showQuestion = true
+        powerUpUsedThisRound = true;
+
+        // Find enemy with correct answer
+        for (let sprite of fallingSprites) {
+          if (sprite.answer === correctAnswer) {
+            magnetTargetEnemy = sprite;
+            magnetTargetEnemy.speed = magnetSpeed * scaleFactor; // Scale magnet speed
+            break;
+          }
+        }
+
+        markPowerUpUsed("magnet"); // Mark as permanently used and hide button
+
+        console.log("Magnet activated!");
+      }
+
+      function draw() {
+        let dt = deltaTime; // Time since last frame (ms)
+
+        // NEW: Update background music state
+        updateBackgroundMusic();
+
+        // Handle different game states
+        if (!gameStarted) {
+          // Start screen - no music
+          drawStartScreen();
+          return;
+        }
+
+        if (gameOver) {
+          // FIXED: Game over - show current level background only (no overlay)
+          drawGameOverBackground();
+          return;
+        }
+
+        // NEW: Draw level-specific background FIRST
+        drawLevelBackground();
+
+        let isMobile = isMobileDevice();
+
+        // Reset per-frame attack trigger flag
+        attackTriggeredThisFrame = false;
+
+        // Update concentric circles timer
+        drawConcentricCircles();
+
+        // Update tap circle
+        drawTapCircle();
+
+        // Only run game logic if game is ready
+        if (!gameReady) {
+          // Still draw VISIBLE buttons only
+          for (let button of powerUpButtons) {
+            drawButton(button, mouseX, mouseY, isMobile);
+          }
+          return;
+        }
+
+        // Score and lives are now hidden during gameplay (per user request)
+        // drawScoreAndLives() was removed
+
+        // DRAW BACKGROUND QUESTION FIRST - so enemies appear on top
+        drawBackgroundQuestion();
+
+        // Handle 50/50 timer - unlock after duration
+        if (fiftyFiftyActive) {
+          fiftyFiftyTimer += dt;
+          if (fiftyFiftyTimer >= fiftyFiftyDuration) {
+            actionLock = false; // Unlock actions after 50/50
+            console.log("50/50 unlocked!");
+          }
+        }
+
+        // Handle freeze timer
+        if (freezeActive) {
+          freezeTimer += dt;
+          if (freezeTimer >= freezeDuration) {
+            freezeActive = false;
+            // Restore normal speed to all enemies
+            for (let sprite of fallingSprites) {
+              sprite.speed = getCurrentFallSpeed();
+            }
+            console.log("Freeze ended! Enemies moving again.");
+          }
+        }
+
+
+        // Handle player movement - ALLOWED during freeze - 20% FASTER
+        if (moving && targetX !== null) {
+          let dx = targetX - spriteX;
+          let moveStep = moveSpeed * dt * scaleFactor; // Now 20% faster
+          if (abs(dx) > moveStep) {
+            spriteX += dx > 0 ? moveStep : -moveStep; // Move smoothly
+          } else {
+            spriteX = targetX; // Snap to target lane
+            moving = false; // End movement
+            currentState = "running"; // Revert to running
+            currentFrame = 0; // Reset frame
+            animationTimer = 0;
+          }
+        }
+
+        // Handle player attack animation
+        if (attacking) {
+          attackFrameCount += dt;
+          if (attackFrameCount >= animationSpeed * numFrames.attack) {
+            attacking = false; // End attack
+            attackLock = false; // Unlock attack when animation finishes
+            currentState = playerDying ? "dead" : "running"; // Transition to dead if dying, else running
+            currentFrame = 0; // Reset frame
+            attackFrameCount = 0;
+            animationTimer = 0;
+          }
+        }
+
+        // Handle player death animation
+        if (playerDying) {
+          deathFrameCount += dt;
+          if (deathFrameCount >= animationSpeed * numFrames.dead) {
+            playerDying = false; // End death
+            currentState = "running"; // Revert to running
+            currentFrame = 0; // Reset frame
+            deathFrameCount = 0;
+            animationTimer = 0;
+            attackLock = false; // Reset attack lock
+
+            // Lose a life when player dies
+            lives--;
+            console.log(`Player died! Lives remaining: ${lives}`);
+            triggerHaptic(); // NEW: Haptic feedback on death
+
+            if (lives <= 0) {
+              // NEW: Game over state - use SDK
+              console.log("GAME OVER!");
+              gameOver = true;
+              gameReady = false;
+              endGameWithSDK(); // NEW: Send game over to SDK
+              // Don't reset game here - wait for SDK play again
+            } else if (spawnPending) {
+              // FIXED: Level 4 infinite progression - don't increment level beyond 4
+              if (currentLevel < 4 && turnCount >= (currentLevel === 1 ? 1 : currentLevel === 2 ? 2 : 3)) {
+                // Transition to next level for levels 1-3 only
+                turnCount = 0;
+                currentLevel++;
+                isFirstTurnLevel1 = currentLevel === 1; // Reset for new level 1
+                console.log(`Level complete! Progressing to Level ${currentLevel}`);
+                // Reset level 4 word tracking for new level
+                if (currentLevel === 4) {
+                  wordCountLevel4 = 0;
+                  lastQuestionType = "";
+                  totalQuestionsAsked = 0;
+                  level4QuestionPattern = [];
+                  firstLevel4WordShown = false;
+                }
+              } else {
+                // Spawn new enemies (for level 4 or within level limits)
+                spawnFallingSprites();
+              }
+              spawnPending = false;
+            }
+          }
+        }
+
+        // Handle special attack animation - FIXED to ensure enemy stays frozen
+        if (specialAttacking && clones.length > 0 && specialTargetEnemy) {
+          let clone = clones[0];
+
+          // Move clone to targetY using delta time
+          if (clone.y > specialTargetEnemy.y) {
+            let cloneMoveSpeed = moveSpeed * dt * scaleFactor; // Use delta time and scale
+            clone.y -= cloneMoveSpeed; // Move up
+            if (clone.y <= specialTargetEnemy.y) {
+              // Clone reaches enemy - START DEATH ANIMATION AND HIDE CLONE
+              clone.y = specialTargetEnemy.y; // Snap to enemy position
+              clone.visible = false; // HIDE THE CLONE - only show enemy death
+
+              // Transition from frozen to dying state
+              specialTargetEnemy.state = "dying";
+              specialTargetEnemy.frame = 0;
+              specialTargetEnemy.speed = 0;
+              specialTargetEnemy.deathFrameCount = 0;
+              specialTargetEnemy.animationTimer = 0;
+
+              // NEW: Award 10 points for vampire attack success
+              score += 10;
+              console.log("Vampire attack successful! +10 points. Total score:", score);
+
+              console.log("Vampire attack: Clone reached enemy, death animation started, clone hidden");
+            }
+          }
+
+          // Animate clone ONLY if it's still visible using delta time
+          if (clone.visible !== false) {
+            clone.animationTimer += dt;
+            if (clone.animationTimer >= animationSpeed) {
+              clone.frame = (clone.frame + 1) % numFrames.specialAttack;
+              clone.animationTimer -= animationSpeed;
+            }
+          }
+
+          // Handle enemy death animation - this runs every frame until completion
+          if (specialTargetEnemy.state === "dying") {
+            specialTargetEnemy.deathFrameCount += dt;
+            specialTargetEnemy.animationTimer += dt;
+
+            // Animate death frames using delta time
+            if (specialTargetEnemy.animationTimer >= animationSpeed) {
+              specialTargetEnemy.frame = Math.min(
+                specialTargetEnemy.frame + 1,
+                numFrames[specialTargetEnemy.type + "dead"] - 1,
+              );
+              specialTargetEnemy.animationTimer -= animationSpeed;
+            }
+
+            console.log(
+              `Vampire attack: Enemy death frame ${specialTargetEnemy.frame}/${numFrames[specialTargetEnemy.type + "dead"] - 1}, time: ${specialTargetEnemy.deathFrameCount}`,
+            );
+
+            // Check if death animation is complete
+            if (specialTargetEnemy.deathFrameCount >= animationSpeed * numFrames[specialTargetEnemy.type + "dead"]) {
+              // Remove the special target enemy
+              for (let j = fallingSprites.length - 1; j >= 0; j--) {
+                if (fallingSprites[j] === specialTargetEnemy) {
+                  fallingSprites.splice(j, 1);
+                  break;
+                }
+              }
+
+              // End special attack
+              specialAttacking = false;
+              clones = [];
+              specialTargetEnemy = null;
+              specialAttackFrameCount = 0;
+              attackLock = false;
+              attackTriggeredThisFrame = false;
+
+              // FIXED: For level 4, always spawn new enemies (infinite rounds)
+              if (fallingSprites.length === 0) {
+                if (currentLevel === 4) {
+                  spawnFallingSprites();
+                } else if (currentLevel < 4 && turnCount >= (currentLevel === 1 ? 1 : currentLevel === 2 ? 2 : 3)) {
+                  // Transition to next level for levels 1-3
+                  turnCount = 0;
+                  currentLevel++;
+                  console.log(`Level complete! Progressing to Level ${currentLevel}`);
+                  // Reset level 4 word tracking for new level
+                  if (currentLevel === 4) {
+                    wordCountLevel4 = 0;
+                    lastQuestionType = "";
+                    totalQuestionsAsked = 0;
+                    level4QuestionPattern = [];
+                    firstLevel4WordShown = false;
+                  }
+                } else {
+                  spawnFallingSprites(); // Spawn new set
+                }
+              }
+
+              console.log("Vampire attack: Enemy death animation completed, special attack ended");
+            }
+          }
+        }
+
+        // FIXED: Handle magnet effect - DON'T hide question during pull
+        if (magnetActive && magnetTargetEnemy) {
+          magnetPullTimer += dt;
+          if (magnetPullTimer < magnetPullDuration) {
+            magnetTargetEnemy.speed = magnetSpeed * scaleFactor; // Apply pull speed
+          } else {
+            // End pull effect
+            magnetTargetEnemy.speed = getCurrentFallSpeed(); // Revert to level-appropriate speed
+            magnetActive = false;
+            magnetTargetEnemy = null;
+            magnetPullTimer = 0;
+            // FIXED: DON'T change showQuestion - keep it true
+            attackLock = false; // Reset attack lock
+            attackTriggeredThisFrame = false;
+          }
+        }
+
+        // UPDATED: Check for enemy in attack range - FIXED scoring WITH CONDITIONAL SOUND and haptic
+        let enemyInRange = false;
+        if (
+          !attacking &&
+          !playerDying &&
+          !moving &&
+          !specialAttacking &&
+          !magnetActive &&
+          !attackLock &&
+          fallingSprites.length > 0 &&
+          !attackTriggeredThisFrame
+        ) {
+          for (let i = fallingSprites.length - 1; i >= 0; i--) {
+            let sprite = fallingSprites[i];
+            if (
+              sprite.x === spriteX &&
+              abs(sprite.y - spriteY) <= attackRangeY * scaleFactor &&
+              sprite.state === "walking"
+            ) {
+              // Only walking enemies can be attacked
+              enemyInRange = true;
+              showQuestion = false; // Hide question when attack is about to happen
+              attackLock = true; // LOCK ATTACKS - prevent double triggers
+              attackTriggeredThisFrame = true; // Mark this frame as having triggered attack
+              currentState = "attack";
+              currentFrame = 0; // Start attack animation
+              attackFrameCount = 0; // Reset attack frame counter
+              attacking = true;
+              triggerHaptic(); // NEW: Haptic feedback on attack
+
+              // FIXED: Only play attack sound for CORRECT answers
+              if (sprite.answer === correctAnswer) {
+                // CORRECT ANSWER - Play sword swing sound
+                playSound("attack", 0.8, 1.0);
+                console.log("CORRECT ATTACK - Playing sword sound");
+              } else {
+                // WRONG ANSWER - Play wrong sound
+                playSound("wrong", 0.7, 0.9);
+                console.log("WRONG ATTACK - Playing wrong sound");
+              }
+
+              // Remove other enemies immediately
+              for (let j = fallingSprites.length - 1; j >= 0; j--) {
+                if (j !== i) {
+                  fallingSprites.splice(j, 1);
+                }
+              }
+              if (sprite.answer === correctAnswer) {
+                // FIXED: Only award points for correct answer
+                score += 10; // Award 10 points for correct answer
+                console.log(`Attack successful! Correct answer. Score: ${score}`);
+                sprite.state = "dying"; // Play death animation
+                sprite.frame = 0;
+                sprite.speed = 0; // Stop movement
+                sprite.deathFrameCount = 0;
+                sprite.animationTimer = 0;
+              } else {
+                console.log("Attack on wrong answer - no points awarded");
+                sprite.state = "attacking"; // Play enemy attack animation
+                sprite.frame = 0;
+                sprite.speed = 0; // Stop movement
+                sprite.attackFrameCount = 0;
+                sprite.animationTimer = 0;
+              }
+              break; // Exit loop after first valid enemy
+            }
+          }
+        }
+
+        // Animate player frame using delta time
+        if (!specialAttacking) {
+          animationTimer += dt;
+          if (animationTimer >= animationSpeed) {
+            if (!playerDying && !attacking && !moving) {
+              currentFrame = (currentFrame + 1) % numFrames[currentState];
+            } else {
+              currentFrame = Math.min(currentFrame + 1, numFrames[currentState] - 1); // Prevent overflow during death/attack
+            }
+            animationTimer -= animationSpeed;
+          }
+        }
+
+        // FIXED: Draw player sprite - NO TINT, NO GLOW
+        if (specialAttacking && clones.length > 0) {
+          let clone = clones[0];
+          if (clone.visible !== false) {
+            // Only draw if visible
+            let img = imgs.specialAttack;
+            let sx = clone.frame * frameWidth;
+            let sy = 0;
+            // FIXED: No tint - original sprite appearance
+            image(
+              img,
+              clone.x - ((frameWidth * spriteScale) / 2) * scaleFactor,
+              clone.y - ((frameHeight * spriteScale) / 2) * scaleFactor,
+              frameWidth * spriteScale * scaleFactor,
+              frameHeight * spriteScale * scaleFactor,
+              sx,
+              sy,
+              frameWidth,
+              frameHeight,
+            );
+          }
+        } else {
+          let playerImg = imgs[`level${currentLevel}_${currentState}`];
+          let playerSx = currentFrame * frameWidth;
+          let playerSy = 0;
+          // FIXED: No tint - original sprite appearance
+          image(
+            playerImg,
+            spriteX - ((frameWidth * spriteScale) / 2) * scaleFactor,
+            spriteY - ((frameHeight * spriteScale) / 2) * scaleFactor,
+            frameWidth * spriteScale * scaleFactor,
+            frameHeight * spriteScale * scaleFactor,
+            playerSx,
+            playerSy,
+            frameWidth,
+            frameHeight,
+          );
+        }
+
+        // Update and draw falling sprites - FIXED: ANY ENEMY PASSING PLAYER TRIGGERS DEATH
+        // Enemies will now appear on top of the background question
+        // FIXED: Ensure all enemies ALWAYS have answers displayed
+        for (let i = fallingSprites.length - 1; i >= 0; i--) {
+          let sprite = fallingSprites[i];
+
+          // FIXED: Ensure sprite always has an answer (fallback if somehow missing)
+          if (!sprite.answer) {
+            console.warn(`Enemy missing answer at index ${i} - assigning fallback`);
+            sprite.answer = answers[i] || correctAnswer.toString();
+          }
+
+          // Handle frozen enemy during vampire attack
+          if (specialAttacking && sprite === specialTargetEnemy && sprite.state === "frozen") {
+            // Keep enemy frozen in place - don't let it move or animate
+            sprite.y = sprite.frozenY; // Lock Y position
+            sprite.animationTimer += dt; // Use delta time
+            if (sprite.animationTimer >= animationSpeed) {
+              sprite.frame = (sprite.frame + 1) % numFrames[sprite.type]; // Continue walking animation while frozen
+              sprite.animationTimer -= animationSpeed;
+            }
+
+            // FIXED: Draw frozen enemy - NO TINT
+            let img = imgs[sprite.type];
+            let sx = sprite.frame * frameWidth;
+            let sy = 0;
+            image(
+              img,
+              sprite.x - ((frameWidth * spriteScale) / 2) * scaleFactor,
+              sprite.y - ((frameHeight * spriteScale) / 2) * scaleFactor,
+              frameWidth * spriteScale * scaleFactor,
+              frameHeight * spriteScale * scaleFactor,
+              sx,
+              sy,
+              frameWidth,
+              frameHeight,
+            );
+
+            // FIXED: Draw answer closer to enemy head - NO SHADOW, CLEAN WHITE TEXT
+            fill(255);
+            noStroke(); // REMOVED: No black stroke/shadow
+            textAlign(CENTER, CENTER);
+            textSize(20 * scaleFactor);
+            textStyle(BOLD);
+            textFont("Impact");
+            text(sprite.answer, sprite.x, sprite.y - ((frameHeight * spriteScale) / 2) * scaleFactor - 5 * scaleFactor);
+
+            continue; // Skip normal processing
+          }
+
+          // Skip special target enemy processing during death animation (handled separately)
+          if (specialAttacking && sprite === specialTargetEnemy && sprite.state === "dying") {
+            // Draw the special target enemy manually during its death animation (scaled)
+            let img = imgs[sprite.type + "dead"];
+            let sx = sprite.frame * frameWidth;
+            let sy = 0;
+            // FIXED: No tint - original sprite appearance
+            image(
+              img,
+              sprite.x - ((frameWidth * spriteScale) / 2) * scaleFactor,
+              sprite.y - ((frameHeight * spriteScale) / 2) * scaleFactor,
+              frameWidth * spriteScale * scaleFactor,
+              frameHeight * spriteScale * scaleFactor,
+              sx,
+              sy,
+              frameWidth,
+              frameHeight,
+            );
+
+            // FIXED: Draw answer closer to enemy head - NO SHADOW, CLEAN WHITE TEXT
+            fill(255);
+            noStroke(); // REMOVED: No black stroke/shadow
+            textAlign(CENTER, CENTER);
+            textSize(20 * scaleFactor);
+            textStyle(BOLD);
+            textFont("Impact");
+            text(sprite.answer, sprite.x, sprite.y - ((frameHeight * spriteScale) / 2) * scaleFactor - 5 * scaleFactor);
+            continue; // Skip normal processing
+          }
+
+          // Apply freeze effect - enemies don't move down but animations continue
+          let currentSpeed = freezeActive ? 0 : sprite.speed;
+
+          // Update position and animation based on state
+          if (sprite.state === "walking") {
+            sprite.y += currentSpeed * dt; // Move down using delta time (or not during freeze)
+
+            // FIXED AUTO-DEATH: ANY ENEMY THAT PASSES THE PLAYER (regardless of lane) triggers death
+            if (
+              !playerDying &&
+              !specialAttacking &&
+              !attacking &&
+              sprite.y > spriteY + playerHitThreshold * scaleFactor
+            ) {
+              // Enemy has passed the player without being attacked - PLAYER DIES
+              console.log("Enemy passed player (any lane) - PLAYER DIES");
+              playerDying = true; // Trigger player death
+              currentState = "dead";
+              currentFrame = 0;
+              deathFrameCount = 0;
+              animationTimer = 0;
+              spawnPending = true; // Set flag to handle spawn or level transition after player death
+              enemiesPassedPlayer = true;
+
+              // FIXED: Only play wrong sound if lives > 0 (not game over)
+              if (lives > 0) {
+                playSound("wrong", 0.7, 0.9);
+                console.log("ENEMY PASSED - Playing wrong sound");
+              } else {
+                console.log("GAME OVER - No wrong sound played");
+              }
+
+              // Remove ALL enemies immediately
+              fallingSprites = []; // Clear all enemies
+              break; // Exit loop immediately
+            }
+
+            sprite.animationTimer += dt; // Use delta time
+            if (sprite.animationTimer >= animationSpeed) {
+              sprite.frame = (sprite.frame + 1) % numFrames[sprite.type]; // Continuous walk cycle
+              sprite.animationTimer -= animationSpeed;
+            }
+          } else if (sprite.state === "dying") {
+            sprite.deathFrameCount += dt; // Use delta time
+            sprite.animationTimer += dt; // Use delta time
+            if (sprite.animationTimer >= animationSpeed) {
+              sprite.frame = Math.min(sprite.frame + 1, numFrames[sprite.type + "dead"] - 1); // Prevent overflow
+              sprite.animationTimer -= animationSpeed;
+            }
+            if (sprite.deathFrameCount >= animationSpeed * numFrames[sprite.type + "dead"]) {
+              fallingSprites.splice(i, 1); // Remove enemy immediately after death animation
+              if (!specialAttacking && fallingSprites.length === 0) {
+                // Only spawn or transition if not in special attack and no enemies left
+                // FIXED: For level 4, always spawn new enemies (infinite rounds)
+                if (currentLevel === 4) {
+                  spawnFallingSprites();
+                } else if (currentLevel < 4 && turnCount >= (currentLevel === 1 ? 1 : currentLevel === 2 ? 2 : 3)) {
+                  // Transition to next level for levels 1-3
+                  turnCount = 0;
+                  currentLevel++;
+                  console.log(`Level complete! Progressing to Level ${currentLevel}`);
+                  // Reset level 4 word tracking for new level
+                  if (currentLevel === 4) {
+                    wordCountLevel4 = 0;
+                    lastQuestionType = "";
+                    totalQuestionsAsked = 0;
+                    level4QuestionPattern = [];
+                    firstLevel4WordShown = false;
+                  }
+                } else {
+                  spawnFallingSprites(); // Spawn new set
+                }
+              }
+              continue;
+            }
+          } else if (sprite.state === "attacking") {
+            sprite.attackFrameCount += dt; // Use delta time
+            sprite.animationTimer += dt; // Use delta time
+            if (sprite.animationTimer >= animationSpeed) {
+              sprite.frame = Math.min(sprite.frame + 1, numFrames[sprite.type + "atk"] - 1); // Prevent overflow
+              sprite.animationTimer -= animationSpeed;
+            }
+            if (sprite.attackFrameCount >= animationSpeed * numFrames[sprite.type + "atk"]) {
+              fallingSprites.splice(i, 1); // Remove enemy after attack
+              playerDying = true; // Trigger player death
+              currentState = "dead";
+              currentFrame = 0;
+              deathFrameCount = 0;
+              animationTimer = 0;
+              spawnPending = true; // Set flag to handle spawn or level transition after player death
+              attackLock = false; // Reset attack lock
+              attackTriggeredThisFrame = false;
+              continue;
+            }
+          }
+
+          // FIXED: Draw falling sprite - NO TINT
+          let img =
+            imgs[
+              sprite.state === "dying"
+                ? sprite.type + "dead"
+                : sprite.state === "attacking"
+                  ? sprite.type + "atk"
+                  : sprite.type
+            ];
+          let sx = sprite.frame * frameWidth;
+          let sy = 0;
+          image(
+            img,
+            sprite.x - ((frameWidth * spriteScale) / 2) * scaleFactor,
+            sprite.y - ((frameHeight * spriteScale) / 2) * scaleFactor,
+            frameWidth * spriteScale * scaleFactor,
+            frameHeight * spriteScale * scaleFactor,
+            sx,
+            sy,
+            frameWidth,
+            frameHeight,
+          );
+
+          // FIXED: Draw answer closer to enemy head - NO SHADOW, CLEAN WHITE TEXT
+          // FIXED: Ensure answer is always displayed and properly formatted
+          fill(255);
+          noStroke(); // REMOVED: No black stroke/shadow
+          textAlign(CENTER, CENTER);
+          textSize(20 * scaleFactor);
+          textStyle(BOLD);
+          textFont("Impact");
+          // FIXED: Handle both number and letter answers properly
+          let displayAnswer = sprite.answer !== undefined && sprite.answer !== null ? sprite.answer.toString() : "?";
+          text(displayAnswer, sprite.x, sprite.y - ((frameHeight * spriteScale) / 2) * scaleFactor - 5 * scaleFactor);
+        }
+
+        // FIXED: Spawn new set if all sprites are off-screen - Level 4 infinite mode
+        if (
+          fallingSprites.length === 0 &&
+          !playerDying &&
+          !spawnPending &&
+          !specialAttacking &&
+          !magnetActive &&
+          gameReady
+        ) {
+          // For level 4, always spawn new enemies (infinite rounds)
+          if (currentLevel === 4) {
+            spawnFallingSprites();
+          } else if (currentLevel < 4 && turnCount >= (currentLevel === 1 ? 1 : currentLevel === 2 ? 2 : 3)) {
+            // Transition to next level for levels 1-3
+            turnCount = 0;
+            currentLevel++;
+            console.log(`Level complete! Progressing to Level ${currentLevel}`);
+            // Reset level 4 word tracking for new level
+            if (currentLevel === 4) {
+              wordCountLevel4 = 0;
+              lastQuestionType = "";
+              totalQuestionsAsked = 0;
+              level4QuestionPattern = [];
+              firstLevel4WordShown = false;
+            }
+          } else {
+            spawnFallingSprites();
+          }
+        }
+
+        // UPDATED: Draw only VISIBLE PMOF buttons OR central big button when locked
+        let anyUnlocked = powerUpButtons.some(b => !b.locked);
+
+        if (!anyUnlocked && centralPowerUpButton && centralPowerUpButton.visible) {
+          // Show only the big central button
+          let hovering = drawButton(centralPowerUpButton, mouseX, mouseY, isMobile);
+
+          if (!isMobile) {
+            centralPowerUpButton.pressed = hovering && mouseIsPressed;
+          }
+        } else {
+          // Show the four small buttons (when unlocked)
+          for (let button of powerUpButtons) {
+            let hovering = drawButton(button, mouseX, mouseY, isMobile);
+
+            // Update hover state for desktop
+            if (!isMobile) {
+              button.pressed = hovering && mouseIsPressed;
+            }
+          }
+        }
+
+
+      }
+
+      // REMOVED: Score and lives HUD during gameplay (kept only on start screen / game over)
+
+      // FIXED: Enhanced mousePressed for better mobile compatibility
+      function mousePressed() {
+        // Handle start screen answer buttons
+        if (!gameStarted) {
+          beginNumberPop();
+          return false;
+        }
+
+
+
+        let isMobile = isMobileDevice();
+
+        // Check power-up buttons first - including LOCKED ones
+        let anyUnlocked = powerUpButtons.some(b => !b.locked);
+
+        if (!anyUnlocked && centralPowerUpButton && centralPowerUpButton.visible) {
+          // Check central big button
+          if (
+            mouseX >= centralPowerUpButton.x &&
+            mouseX <= centralPowerUpButton.x + centralPowerUpButton.w &&
+            mouseY >= centralPowerUpButton.y &&
+            mouseY <= centralPowerUpButton.y + centralPowerUpButton.h
+          ) {
+            handlePowerUpButton("central");
+            return;
+          }
+        } else {
+          for (let button of powerUpButtons) {
+            if (
+              button.visible &&
+              mouseX >= button.x &&
+              mouseX <= button.x + button.w &&
+              mouseY >= button.y &&
+              mouseY <= button.y + button.h
+            ) {
+              handlePowerUpButton(button.action);
+              return;
+            }
+          }
+        }
+
+        // Handle lane movement (both mouse and touch) - only if in bottom touch zone
+        if (gameReady && !attacking && !playerDying && mouseY > scaledHeight - touchZoneHeight) {
+          let targetLane = getTargetLaneFromTouch(mouseX, lane);
+
+          if (targetLane !== -1 && !moving) {
+            // FIXED: Use correct animation based on movement direction
+            currentState = getMovementAnimation(targetLane, lane);
+            lane = targetLane;
+            targetX = getScaledLanePosition(lane);
+            currentFrame = 0;
+            animationTimer = 0;
+            moving = true;window.AtomicGuestSDK.progressAction();
+            // Show tap feedback
+            showTapCircle = true;
+            tapCircleTimer = 0;
+            tapCircleX = mouseX;
+            tapCircleY = mouseY;
+            triggerHaptic(); // NEW: Haptic feedback on movement
+            console.log(`Moving to lane ${lane} via ${isMobile ? "touch" : "mouse"} using ${currentState} animation`);
+          }
+        }
+      }
+
+      // FIXED: Enhanced touchStarted for mobile - now properly handles movement
+      ReviewTouch.buttons('number-touch',[['left','←','Move one lane left'],['right','→','Move one lane right']],key=>{if(!gameReady||attacking||playerDying||moving)return;const next=Math.max(0,Math.min(2,lane+(key==='left'?-1:1)));if(next===lane)return;currentState=getMovementAnimation(next,lane);lane=next;targetX=getScaledLanePosition(lane);currentFrame=0;animationTimer=0;moving=true;window.AtomicGuestSDK.progressAction();triggerHaptic();},null,()=>gameStarted&&gameReady&&!playerDying);
+      function touchStarted() {
+        if (!gameStarted) {
+          beginNumberPop();
+          return false;
+        }
+
+        let isMobile = isMobileDevice();
+
+
+
+        // Handle power-up buttons with touch - including LOCKED ones
+        let anyUnlocked = powerUpButtons.some(b => !b.locked);
+
+        if (!anyUnlocked && centralPowerUpButton && centralPowerUpButton.visible) {
+          // Check central big button
+          if (
+            mouseX >= centralPowerUpButton.x &&
+            mouseX <= centralPowerUpButton.x + centralPowerUpButton.w &&
+            mouseY >= centralPowerUpButton.y &&
+            mouseY <= centralPowerUpButton.y + centralPowerUpButton.h
+          ) {
+            handlePowerUpButton("central");
+            return false; // Prevent default
+          }
+        } else {
+          for (let button of powerUpButtons) {
+            if (
+              button.visible &&
+              mouseX >= button.x &&
+              mouseX <= button.x + button.w &&
+              mouseY >= button.y &&
+              mouseY <= button.y + button.h
+            ) {
+              handlePowerUpButton(button.action);
+              return false; // Prevent default
+            }
+          }
+        }
+
+        // Handle lane movement with touch - FIXED for smooth mobile movement
+        if (gameReady && !attacking && !playerDying && mouseY > scaledHeight - touchZoneHeight) {
+          let targetLane = getTargetLaneFromTouch(mouseX, lane);
+
+          if (targetLane !== -1 && !moving) {
+            currentState = getMovementAnimation(targetLane, lane);
+            lane = targetLane;
+            targetX = getScaledLanePosition(lane);
+            currentFrame = 0;
+            animationTimer = 0;
+            moving = true;window.AtomicGuestSDK.progressAction();
+            // Show tap feedback
+            showTapCircle = true;
+            tapCircleTimer = 0;
+            tapCircleX = mouseX;
+            tapCircleY = mouseY;
+            triggerHaptic(); // NEW: Haptic feedback
+            console.log(`Moving to lane ${lane} via touch using ${currentState} animation`);
+            return false; // Prevent default to avoid scrolling/zooming
+          }
+        }
+
+        return false; // Prevent default touch behavior for all game interactions
+      }
+
+      function touchEnded() {
+        // Allow normal touch ending behavior
+        return false;
+      }
+
+      function keyPressed() {
+        // Handle start screen with number keys
+        if (!gameStarted) {
+          if (key === " " || keyCode === ENTER) beginNumberPop();
+          return false;
+        }
+
+        // Basic input validation
+        if (!gameReady) {
+          console.log("Game not ready");
+          return;
+        }
+
+        if (attacking || playerDying) {
+          console.log("Attacking or dying, ignoring input");
+          return;
+        }
+
+        // Movement - always allowed unless specifically locked - 20% FASTER
+        if (keyCode === LEFT_ARROW && lane > 0 && !moving) {
+          if (specialAttacking || magnetActive) {
+            console.log("Special attack or magnet active, can't move");
+            return;
+          }
+          lane--;
+          targetX = getScaledLanePosition(lane);
+          currentState = "left";
+          currentFrame = 0;
+          animationTimer = 0;
+          moving = true;window.AtomicGuestSDK.progressAction();
+          console.log("Moving left");
+        } else if (keyCode === RIGHT_ARROW && lane < 2 && !moving) {
+          if (specialAttacking || magnetActive) {
+            console.log("Special attack or magnet active, can't move");
+            return;
+          }
+          lane++;
+          targetX = getScaledLanePosition(lane);
+          currentState = "right";
+          currentFrame = 0;
+          animationTimer = 0;
+          moving = true;window.AtomicGuestSDK.progressAction();
+          console.log("Moving right");
+        }
+        // Power-ups - only one per round (keyboard fallback) - respect unlock state
+        else if (
+          !powerUpUsedThisRound &&
+          showQuestion &&
+          !moving &&
+          !specialAttacking &&
+          !magnetActive &&
+          fallingSprites.length > 0 &&
+          !actionLock &&
+          powerUpUnlocked[key.toLowerCase().replace("p", "vampire").replace("m", "magnet").replace("o", "fiftyfifty").replace("f", "freeze")]
+        ) {
+          if (key === "p" || key === "P") {
+            // Vampire special attack
+            console.log("P pressed - vampire");
+            vampirePowerUp();
+          } else if (key === "m" || key === "M") {
+            // Magnet effect
+            console.log("M pressed - magnet");
+            magnetPowerUp();
+          } else if (key === "o" || key === "O") {
+            // 50/50 power-up
+            console.log("O pressed - 50/50");
+            fiftyFiftyPowerUp();
+          } else if (key === "f" || key === "F") {
+            // Freeze power-up
+            console.log("F pressed - freeze");
+            freezePowerUp();
+          }
+        } else {
+          // Debug why input is blocked
+          console.log(
+            `Input blocked - PowerUpUsedThisRound: ${powerUpUsedThisRound}, ShowQuestion: ${showQuestion}, Moving: ${moving}, Special: ${specialAttacking}, Magnet: ${magnetActive}, Enemies: ${fallingSprites.length}, ActionLock: ${actionLock}`,
+          );
+        }
+      }
+
+      function updateScaledValues() {
+        // Update all scaled values
+        buttonSize = baseButtonSize * scaleFactor;
+        buttonSpacing = buttonSpacingBase * scaleFactor;
+        buttonStartY = buttonStartYBase * scaleFactor;
+        touchZoneHeight = touchZoneHeightBase * scaleFactor;
+
+        // Update lane positions
+        // Lane positions will be calculated in getScaledLanePosition()
+
+        // Update touch zones
+        updateTouchZones();
+
+        // Update attack range and hit threshold
+        // These remain as proportions of the scaled canvas
+      }
+
+      function getSafeAreaInsets() {
+        const gameInfo = window.AtomicGuestSDK ? window.AtomicGuestSDK.gameInfo : null;
+        if (!gameInfo || gameInfo.viewContext !== "full_screen") {
+          return { top: 0, right: 0, bottom: 0, left: 0 };
+        }
+        return gameInfo.contentSafeAreaInset || { top: 0, right: 0, bottom: 0, left: 0 };
+      }
+
+      async function openPowerUpShop() {
+        console.log("🛒 Attempting to open power-up shop...");
+
+        if (!window.AtomicGuestSDK) {
+          console.log("Atomic SDK not available");
+          return false;
+        }
+
+        try {
+          if (window.AtomicGuestSDK.ready) {
+            await window.AtomicGuestSDK.ready();
+          }
+
+          if (typeof window.AtomicGuestSDK.openShopItem === "function") {
+            console.log("Using AtomicGuestSDK.openShopItem('powerups')");
+            await window.AtomicGuestSDK.openShopItem("powerups");
+            return true;
+          }
+
+          if (window.AtomicGuestSDK.shop && typeof window.AtomicGuestSDK.shop.openItem === "function") {
+            console.log("Using AtomicGuestSDK.shop.openItem('powerups')");
+            await window.AtomicGuestSDK.shop.openItem("powerups");
+            return true;
+          }
+
+          if (typeof window.AtomicGuestSDK.openShop === "function") {
+            console.log("Using AtomicGuestSDK.openShop() fallback");
+            await window.AtomicGuestSDK.openShop();
+            return true;
+          }
+
+          if (window.AtomicGuestSDK.shop && typeof window.AtomicGuestSDK.shop.open === "function") {
+            console.log("Using AtomicGuestSDK.shop.open() fallback");
+            await window.AtomicGuestSDK.shop.open();
+            return true;
+          }
+
+          console.log("No Atomic shop method available");
+          return false;
+        } catch (error) {
+          console.error("Failed to open shop:", error);
+          return false;
+        }
+      }
+
+      async function handlePowerUpButton(action) {
+        if (action === "central") {
+          console.log("🔒 Central lock button tapped");
+          await openPowerUpShop();
+          return;
+        }
+
+        // Locked buttons should always open the shop, even on mobile before gameplay conditions pass
+        if (powerUpUnlocked[action] === false) {
+          console.log(`🔒 Locked ${action} power-up tapped`);
+          await openPowerUpShop();
+          return;
+        }
+
+        if (
+          !gameReady ||
+          attacking ||
+          playerDying ||
+          powerUpUsedThisRound ||
+          !showQuestion ||
+          moving ||
+          specialAttacking ||
+          magnetActive ||
+          fallingSprites.length === 0 ||
+          actionLock
+        ) {
+          console.log(`Power-up blocked - conditions not met`);
+          return;
+        }
+
+        switch (action) {
+          case "vampire":
+            console.log("Vampire power-up activated via button");
+            vampirePowerUp();
+            break;
+          case "magnet":
+            console.log("Magnet power-up activated via button");
+            magnetPowerUp();
+            break;
+          case "fiftyfifty":
+            console.log("50/50 power-up activated via button");
+            fiftyFiftyPowerUp();
+            break;
+          case "freeze":
+            console.log("Freeze power-up activated via button");
+            freezePowerUp();
+            break;
+        }
+      }
+
+
+    </script>
+  <button id="number-ready" type="button" aria-label="Tap to play Number Pop, level 1" onclick="beginNumberPop()"><span>LEVEL 1</span><strong>Tap to play</strong></button></body>
+</html>
