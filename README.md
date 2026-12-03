@@ -11,6 +11,7 @@ Fixed games for Brain League review. Each folder contains the edited game files.
 | sprout-stack | Fixed | Frame-rate independent movement, random side/speed per block, perfect-drop snap + streak bonus + width restore, speed boost at milestones |
 | willow-archery | Fixed | Frame-rate independent arrow physics, progressive difficulty (faster spawns + bird speed), SDK start signal |
 | number-garden | Fixed | Removed start button (auto-start), canvas clear fix, progressive difficulty (larger numbers), SDK start signal |
+| orchard-slice | Fixed | SDK start signal |
 
 ## Structure
 

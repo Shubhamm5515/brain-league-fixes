@@ -1,0 +1,1819 @@
+<!DOCTYPE html><script>(function() {
+  if (window.__atomicRuntimeNetworkGuardInstalled) return;
+  window.__atomicRuntimeNetworkGuardInstalled = true;
+
+  // Older SDK bundles accept any window message. A sibling game can hold a
+  // WindowProxy even though the browser forbids reading its DOM. Filter real
+  // cross-window messages before those SDK listeners run; only this game's
+  // parent may supply host events. Keep self-posted library messages working.
+  // Native WebViews are top-level and inject their own source-less messages.
+  if (window.top !== window && typeof window.addEventListener === 'function') {
+    window.addEventListener('message', function(event) {
+      if (event.source && event.source !== window.parent && event.source !== window) {
+        event.stopImmediatePropagation();
+      }
+    }, true);
+  }
+
+  const allowExternalHosts = false;
+
+  const esmShUnscopedPackages = ["phaser","three","pixi","pixijs","playcanvas","cannon-es","cannon","crashcat"];
+  const esmShScopedPrefixes = ["@babylonjs/"];
+
+  const allowedHostPatterns = [
+    /(^|\.)vercel-storage\.com$/i,
+    /(^|\.)vercel\.storage$/i,
+    /^cdn\.jsdelivr\.net$/i,
+    /^cdn\.babylonjs\.com$/i,
+    /^esm\.sh$/i,
+    /^raw\.githack\.com$/i,
+    /^cdn\.statically\.io$/i,
+    /^cdnjs\.cloudflare\.com$/i,
+    /^fonts\.googleapis\.com$/i,
+    /^fonts\.gstatic\.com$/i,
+  ];
+
+  function isAllowedDictionaryPath(pathname) {
+    return /(?:words?[_-]?alpha|wordlist|dictionary|enable1|word\s*list).*\.txt$/i.test(pathname);
+  }
+
+  function isAllowedJsdelivrPath(pathname) {
+    if (new RegExp("^\\/npm\\/(?:phaser(?:@|\\/|$)|three(?:@|\\/|$)|pixi(?:js)?(?:@|\\/|$)|@babylonjs\\/|playcanvas(?:@|\\/|$)|cannon-es(?:@|\\/|$)|cannon(?:@|\\/|$)|crashcat(?:@|\\/|$))", 'i').test(pathname)) {
+      return true;
+    }
+
+    if (/^\/gh\//i.test(pathname)) {
+      return isAllowedDictionaryPath(pathname);
+    }
+
+    return false;
+  }
+
+  function isAllowedBabylonjsCdnPath(pathname) {
+    if (pathname.includes('..')) return false;
+    return new RegExp("^\\/(?:babylon(?:[-\\d.]+)?(?:\\.(?:max|min|lite))?\\.js|loaders\\/babylonjs\\.loaders(?:\\.min)?\\.js|(?:gui|materialsLibrary|serializers|postProcessLibrary|proceduralTexturesLibrary)\\/[^/?#]+\\.js)$", 'i').test(pathname);
+  }
+
+  function isAllowedEsmShPath(pathname) {
+    if (pathname.includes('..')) return false;
+
+    const scoped = pathname.match(/^\/(@[^/@]+)\/([^/@]+)(?:@([^/?#]+))?(?:\/(.*))?$/);
+    const pkg = scoped
+      ? (scoped[1] + '/' + scoped[2]).toLowerCase()
+      : (pathname.match(/^\/([^/@]+)(?:@([^/?#]+))?(?:\/(.*))?$/) || [])[1]?.trim().toLowerCase();
+
+    if (!pkg) return false;
+    if (esmShUnscopedPackages.indexOf(pkg) !== -1) return true;
+    return esmShScopedPrefixes.some(function(prefix) { return pkg.indexOf(prefix) === 0; });
+  }
+
+  function resolveUrl(target) {
+    try {
+      return new URL(String(target), document.baseURI || window.location.href);
+    } catch (_error) {
+      return null;
+    }
+  }
+
+  function isAllowedTarget(target) {
+    const raw = String(target || '').trim();
+    if (!raw) return true;
+    if (raw.startsWith('data:') || raw.startsWith('blob:')) return true;
+
+    const resolved = resolveUrl(raw);
+    if (!resolved) return false;
+
+
+    // Everything below is the CDN allowlist, which is what a signalling socket
+    // trips. A desktop-only game is past it.
+    if (allowExternalHosts) return true;
+
+    if (resolved.origin === window.location.origin) return true;
+    if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') return false;
+    if (!allowedHostPatterns.some((pattern) => pattern.test(resolved.hostname))) return false;
+
+    if (resolved.hostname === 'cdn.jsdelivr.net') {
+      return isAllowedJsdelivrPath(resolved.pathname);
+    }
+
+    if (resolved.hostname === 'cdn.babylonjs.com') {
+      return isAllowedBabylonjsCdnPath(resolved.pathname);
+    }
+
+    if (resolved.hostname === 'esm.sh') {
+      return isAllowedEsmShPath(resolved.pathname);
+    }
+
+    if (resolved.hostname === 'raw.githack.com' || resolved.hostname === 'cdn.statically.io') {
+      return isAllowedDictionaryPath(resolved.pathname);
+    }
+
+    if (resolved.hostname === 'cdnjs.cloudflare.com') {
+      return /^\/ajax\/libs\//i.test(resolved.pathname);
+    }
+
+    return true;
+  }
+
+  function blockedError(kind, target) {
+    const message = '[AtomicSecurity] Blocked ' + kind + ' request to ' + target;
+    try {
+      console.warn(message);
+    } catch (_error) {}
+    return new Error(message);
+  }
+
+  const originalFetch = window.fetch;
+  if (typeof originalFetch === 'function') {
+    window.fetch = function(input) {
+      const target =
+        typeof input === 'string'
+          ? input
+          : input && typeof input.url === 'string'
+            ? input.url
+            : String(input || '');
+
+      if (!isAllowedTarget(target)) {
+        return Promise.reject(blockedError('fetch', target));
+      }
+
+      return originalFetch.apply(this, arguments);
+    };
+  }
+
+  if (window.XMLHttpRequest && window.XMLHttpRequest.prototype) {
+    const originalOpen = window.XMLHttpRequest.prototype.open;
+    window.XMLHttpRequest.prototype.open = function(method, url) {
+      if (!isAllowedTarget(url)) {
+        throw blockedError('XMLHttpRequest', url);
+      }
+      return originalOpen.apply(this, arguments);
+    };
+  }
+
+  if (navigator && typeof navigator.sendBeacon === 'function') {
+    const originalSendBeacon = navigator.sendBeacon.bind(navigator);
+    navigator.sendBeacon = function(url, data) {
+      if (!isAllowedTarget(url)) {
+        blockedError('sendBeacon', url);
+        return false;
+      }
+      return originalSendBeacon(url, data);
+    };
+  }
+
+  if (window.WebSocket) {
+    const OriginalWebSocket = window.WebSocket;
+    window.WebSocket = function(url, protocols) {
+      if (!isAllowedTarget(url)) {
+        throw blockedError('WebSocket', url);
+      }
+      return protocols === undefined ? new OriginalWebSocket(url) : new OriginalWebSocket(url, protocols);
+    };
+    window.WebSocket.prototype = OriginalWebSocket.prototype;
+    window.WebSocket.CONNECTING = OriginalWebSocket.CONNECTING;
+    window.WebSocket.OPEN = OriginalWebSocket.OPEN;
+    window.WebSocket.CLOSING = OriginalWebSocket.CLOSING;
+    window.WebSocket.CLOSED = OriginalWebSocket.CLOSED;
+  }
+
+  if (window.EventSource) {
+    const OriginalEventSource = window.EventSource;
+    window.EventSource = function(url, config) {
+      if (!isAllowedTarget(url)) {
+        throw blockedError('EventSource', url);
+      }
+      return config === undefined ? new OriginalEventSource(url) : new OriginalEventSource(url, config);
+    };
+    window.EventSource.prototype = OriginalEventSource.prototype;
+  }
+})();</script><script>window.PLAYROOM_SKIN={"name": "Orchard Slice", "aliases": ["Another Knife Hit", "Knife Game"], "backdrop": true, "material": "panels", "lightUI": false, "pattern": "peach", "slug": "another-knife-hit", "palette": ["#183d2e", "#367d4f", "#ed8f4f", "#f3c172", "#f5e7d1"]};</script><script>/* Rendering only: decorative materials, painted backdrops, and display titles. */
+(()=>{
+'use strict';const cfg=window.PLAYROOM_SKIN,images={},native={};if(!cfg)return;
+for(const [key,path] of Object.entries({dark:'scene-dark.svg',light:'scene-light.svg',hero:'hero.png'})){const im=new Image();im.src='assets/'+path;images[key]=im}
+const esc=s=>s.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+const aliases=[...new Set(cfg.aliases)].filter(s=>s&&s.length>3&&!/^\d+$/.test(s));
+function rename(value){if(typeof value!=='string'||value.toLowerCase().includes(cfg.name.toLowerCase()))return value;for(const old of aliases){const re=new RegExp(esc(old),'gi');if(re.test(value))return value.replace(re,cfg.name)}const normalized=value.toLowerCase().replace(/[^a-z0-9]/g,'');if(aliases.some(old=>normalized===old.toLowerCase().replace(/[^a-z0-9]/g,'')))return cfg.name;return value}
+function luminance(c){if(typeof c!=='string')return .1;let m=c.match(/^#([0-9a-f]{6})$/i);if(m)return parseInt(m[1].slice(0,2),16)*.00083+parseInt(m[1].slice(2,4),16)*.0028+parseInt(m[1].slice(4),16)*.00028;let rgb=c.match(/rgba?\(([^)]+)\)/);if(rgb){const x=rgb[1].split(',').map(Number);return (x[0]*.2126+x[1]*.7152+x[2]*.0722)/255}return c==='white'?1:0}
+const proto=CanvasRenderingContext2D.prototype;for(const k of ['fillRect','fillText','strokeText','drawImage'])native[k]=proto[k];
+proto.fillRect=function(x,y,w,h){native.fillRect.apply(this,arguments);const canvas=this.canvas;
+ if(['piano-dash-4x','piano-rush-4','pingpong'].includes(cfg.slug)&&canvas.isConnected&&w>8&&h>20&&w<canvas.width*.6&&h<canvas.height*.7){this.save();this.strokeStyle=cfg.palette[3];this.lineWidth=2;this.strokeRect(x+3,y+3,Math.max(1,w-6),Math.max(1,h-6));if(w>35){this.fillStyle=cfg.palette[4];this.globalAlpha=.25;native.fillRect.call(this,x+8,y+8,Math.max(1,w-16),4)}this.restore();}
+
+ if(false&&cfg.backdrop!==false&&canvas.isConnected&&canvas.width>200&&canvas.height>280&&Math.abs(w)>=canvas.width*.94&&Math.abs(h)>=canvas.height*.94&&x<=1&&y<=1&&this.globalAlpha>.98&&!(typeof this.fillStyle==='string'&&/rgba\([^)]*,\s*0\./.test(this.fillStyle))){
+  const im=images[(typeof this.fillStyle!=='string'?cfg.lightUI:luminance(this.fillStyle)>.6)?'light':'dark'];if(im.complete&&im.naturalWidth){this.save();this.globalAlpha=.48;native.drawImage.call(this,im,x,y,w,h);this.restore()}
+ }
+};
+for(const k of ['fillText','strokeText'])proto[k]=function(value,x,y,max){const renamed=rename(value);if(renamed!==value){const old=this.font;const width=this.measureText(renamed).width;const available=max||this.canvas.width*.9;if(width>available)this.font=this.font.replace(/([\d.]+)px/,(m,n)=>(Number(n)*available/width)+'px');const result=max===undefined?native[k].call(this,renamed,x,y):native[k].call(this,renamed,x,y,max);this.font=old;return result}return native[k].apply(this,arguments)};
+let material;const textureCache=new WeakMap();
+window.PlayroomSkin={
+ images,
+ texture(Ctor){if(textureCache.has(Ctor))return textureCache.get(Ctor);const value=new Ctor(this.material());value.needsUpdate=true;textureCache.set(Ctor,value);return value},
+ paint(ctx,x,y,w,h,kind='hero'){const im=images[kind];if(im?.complete&&im.naturalWidth){ctx.save();native.drawImage.call(ctx,im,x,y,w,h);ctx.restore()}},
+ material(){if(material)return material;material=document.createElement('canvas');material.width=128;material.height=128;const c=material.getContext('2d');c.fillStyle='#ffffff';native.fillRect.call(c,0,0,128,128);c.strokeStyle='#d5d5d5';c.lineWidth=2;
+if(cfg.material==='windows'){for(let y=8;y<128;y+=40)for(let x=9;x<128;x+=32){c.fillStyle='#c3c3c3';native.fillRect.call(c,x,y,20,27);c.fillStyle='#efefef';native.fillRect.call(c,x+2,y+2,16,8)}}
+else if(cfg.material==='grain'){for(let y=6;y<128;y+=11){c.beginPath();c.moveTo(0,y);c.bezierCurveTo(35,y-7,65,y+8,128,y);c.stroke()}}
+else if(cfg.material==='ceramic'){for(let y=0;y<128;y+=32)for(let x=0;x<128;x+=32){c.strokeRect(x+2,y+2,28,28);c.fillStyle='#eeeeee';native.fillRect.call(c,x+5,y+5,22,3)}}
+else{c.strokeRect(4,4,120,120);c.strokeRect(12,12,104,104);c.fillStyle='#e2e2e2';native.fillRect.call(c,54,0,20,128)}return material},
+};
+let pending=false;
+function refresh(){pending=false;const walk=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT,{acceptNode(n){return n.parentElement&&!n.parentElement.closest('script,style,code,pre,input,textarea')?NodeFilter.FILTER_ACCEPT:NodeFilter.FILTER_REJECT}});let n;while(n=walk.nextNode()){const next=rename(n.nodeValue);if(next!==n.nodeValue)n.nodeValue=next}}
+function ready(){document.title=cfg.name;refresh();new MutationObserver(()=>{if(!pending){pending=true;requestAnimationFrame(refresh)}}).observe(document.body,{subtree:true,childList:true,characterData:true});}
+if(document.readyState==='loading')addEventListener('DOMContentLoaded',ready,{once:true});else ready();
+})();
+</script>
+
+<html>
+  <head>
+<script src="../runtime/guest.js" data-game-id="5053-orchard-slice" data-ready="load"></script>
+<script>window.postMessage({__atomicBridge:true,type:'start'},location.origin);</script>
+    <meta charset="UTF-8" />
+    <title>Orchard Slice</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        height: 100%;
+        overflow: hidden;
+        background: #172a22;
+        -webkit-user-select: none;
+        -moz-user-select: none;
+        -ms-user-select: none;
+        user-select: none;
+        font-family: Arial, sans-serif;
+      }
+      #game {
+        width: 100%;
+        height: 100%;
+        display: block;
+        background: #172a22;
+        -webkit-user-select: none;
+        -moz-user-select: none;
+        -ms-user-select: none;
+        user-select: none;
+      }
+      /* Menu overlay */
+      #menu {
+        position: absolute;
+        left: 50%;
+        top: 50%;
+        transform: translate(-50%, -50%);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 18px;
+        padding: 20px;
+        pointer-events: auto;
+        z-index: 1000;
+        user-select: none;
+        -webkit-user-select: none;
+      }
+      #menu img {
+        max-width: min(85vw, 420px);
+        width: 72vw;
+        height: auto;
+        display: block;
+        image-rendering: -webkit-optimize-contrast;
+      }
+      #playBtn {
+        background: linear-gradient(180deg, #e67b19, #e65519);
+        color: #ffffff;
+        border: none;
+        padding: 12px 28px;
+        font-size: 20px;
+        border-radius: 12px;
+        box-shadow:
+          0 6px 18px rgba(0, 0, 0, 0.5),
+          inset 0 -2px 0 rgba(0, 0, 0, 0.12);
+        cursor: pointer;
+        -webkit-tap-highlight-color: transparent;
+      }
+      #playBtn:active {
+        transform: translateY(1px);
+      }
+      /* ensure canvas is behind menu */
+      canvas#game {
+        position: absolute;
+        left: 50%;
+        top: 50%;
+        transform: translate(-50%, -50%);
+        z-index: 1;
+      }
+
+      /* top-center HUD (best + score) */
+      /* Changed per request */
+      #topHUD {
+        position: absolute;
+        top: 40px;
+        left: 12px;
+        transform: none;
+        width: calc(100% - 24px);
+        display: flex;
+        flex-direction: row;
+        gap: 25px;
+        align-items: center;
+        z-index: 900;
+        pointer-events: none;
+        user-select: none;
+        justify-content: center;
+        padding: 0;
+        padding-top: 0.75rem;
+      }
+
+      /* make top HUD icons fixed to resemble atomic top buttons */
+      #topHUD svg {
+        width: 20px;
+        height: 20px;
+      }
+
+      /* HP container bottom-left */
+      #hpHud {
+        position: absolute;
+        left: 12px;
+        bottom: 18px;
+        display: flex;
+        flex-direction: row;
+        gap: 12px;
+        align-items: center;
+        z-index: 900;
+        pointer-events: none;
+      }
+
+      .hudRow {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        pointer-events: none;
+        white-space: nowrap;
+      }
+      .hudRow svg {
+        display: block;
+        fill: #ffffff;
+      }
+      .hudValue {
+        color: #ffffff;
+        font-weight: 700;
+        font-size: 16px;
+        line-height: 1;
+        text-shadow: 0 1px 0 rgba(0, 0, 0, 0.6);
+        pointer-events: none;
+      }
+    </style>
+    
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <style id="playroom-art-style">:root{--playroom-ink:#183d2e;--playroom-accent:#ed8f4f;--playroom-gold:#f3c172}body{background-image:url('assets/scene-dark.svg');background-size:cover;background-position:center}button{border-radius:16px}button:focus-visible{outline:3px solid #f3c172;outline-offset:3px}#startScreen,#start-screen,#homeScreen,#home-screen,#mainMenu,#menu-screen,#menuScreen{background-image:linear-gradient(#183d2eaa,#183d2edd),url('assets/scene-dark.svg');background-size:cover;background-position:center}</style><style id="revision-4-design">body{background:#e4c8a3!important}#hud,.hud{color:#7d5138!important}button{background:#a96745!important;color:#fff2d5!important;box-shadow:none!important}</style><script>/* Explicit artwork calls from each game's real draw functions; no interception. */
+(()=>{const images={};for(const name of ["scene.svg"]){const im=new Image();im.src='assets/v4-'+name;images[name.replace(/\.svg$/,'')]=im;}
+const textures=new WeakMap();window.NewArt={images,texture(Ctor,key="material"){let cache=textures.get(Ctor);if(!cache){cache={};textures.set(Ctor,cache)}if(cache[key])return cache[key];const canvas=document.createElement("canvas");canvas.width=canvas.height=256;const c=canvas.getContext("2d");c.fillStyle="#fff";c.fillRect(0,0,256,256);const t=new Ctor(canvas),im=images[key];const draw=()=>{c.drawImage(im,0,0,256,256);t.needsUpdate=true};if(im?.complete&&im.naturalWidth)draw();else im?.addEventListener("load",draw,{once:true});cache[key]=t;return t;},phaser(scene,w,h){const im=images.scene;const draw=()=>{if(!scene.sys||!scene.sys.displayList)return;if(!scene.textures.exists("v4-scene"))scene.textures.addImage("v4-scene",im);scene.add.image(w/2,h/2,"v4-scene").setDisplaySize(w,h).setDepth(-900)};if(im?.complete&&im.naturalWidth)draw();else im?.addEventListener("load",draw,{once:true});},image(c,key,x,y,w,h){const im=images[key];if(im?.complete&&im.naturalWidth)c.drawImage(im,x,y,w,h)},bg(c,w,h){c.save();c.globalAlpha=1;const im=images.scene;if(im?.complete&&im.naturalWidth){const scale=Math.max(w/im.naturalWidth,h/im.naturalHeight),sw=w/scale,sh=h/scale;c.drawImage(im,(im.naturalWidth-sw)/2,(im.naturalHeight-sh)/2,sw,sh,0,0,w,h)}c.restore()}};})();
+</script><style id="revision-5-design">body{background:#102e3c!important}#hud,.hud{color:#fff0c6!important;text-shadow:0 2px 3px #081d29!important}button{background:#da8457!important;color:#142e3b!important}</style><script>(()=>{const images={};for(const k of ["scene"]){const im=new Image();im.src='assets/r5-'+k+'.svg';images[k]=im;}window.R5={images,image(c,k,x,y,w,h){const im=images[k];if(im?.complete&&im.naturalWidth)c.drawImage(im,x,y,w,h)},bg(c,w,h){const im=images.scene;if(im?.complete&&im.naturalWidth)c.drawImage(im,0,0,w,h)}};})();</script></head>
+  <body>
+    <div id="menu" aria-hidden="false">
+      <img
+        id="titleImg"
+        src="assets/v4-asset-00.png"
+        alt="Title"
+      />
+      <button id="playBtn" aria-label="Play">Play</button>
+    </div>
+
+    <!-- Top-center: Best & Score horizontally -->
+    <div id="topHUD" aria-hidden="false" title="Best • Score">
+      <div class="hudRow" id="bestRow" aria-hidden="false">
+        <!-- Best score icon (updated) -->
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 319.37 287.44" id="bestIcon">
+          <defs>
+            <style>
+              .cls-1 {
+                fill: #ffffff;
+              }
+            </style>
+          </defs>
+          <g id="Layer_2" data-name="Layer 2">
+            <g id="Layer_1-2" data-name="Layer 1">
+              <rect class="cls-1" x="47.91" y="255.5" width="223.56" height="31.94" />
+              <path
+                class="cls-1"
+                d="M312.39,62.88a24,24,0,0,0-40.92,17,21.36,21.36,0,0,0,.6,5.19,34.4,34.4,0,0,0,1.39,4.39l-49.9,22.36-49.9-68.27a24.63,24.63,0,0,0,7.19-8.38A23.26,23.26,0,0,0,183.64,24a23.09,23.09,0,0,0-7-17,24.08,24.08,0,0,0-33.93,0,23.09,23.09,0,0,0-7,17,23.16,23.16,0,0,0,2.8,11.18,24.6,24.6,0,0,0,7.18,8.38l-49.9,68.27L45.91,89.43A34.37,34.37,0,0,0,47.31,85a21.36,21.36,0,0,0,.6-5.19,23.09,23.09,0,0,0-7-17,23.09,23.09,0,0,0-17-7,23.06,23.06,0,0,0-17,7,23.09,23.09,0,0,0-7,17,23.11,23.11,0,0,0,7,17,23.1,23.1,0,0,0,17,7,8.83,8.83,0,0,0,1.8-.2,9.42,9.42,0,0,1,1.8-.2L47.91,231.55H271.47L291.83,103.4a9.41,9.41,0,0,1,1.79.2,8.83,8.83,0,0,0,1.8.2,23.83,23.83,0,0,0,23.95-24A23.09,23.09,0,0,0,312.39,62.88Z"
+              />
+            </g>
+          </g>
+        </svg>
+        <div class="hudValue" id="bestVal">0</div>
+      </div>
+
+      <div class="hudRow" id="scoreRow" aria-hidden="false">
+        <!-- Score icon (updated) -->
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 319.4 303.07" id="scoreIcon">
+          <defs>
+            <style>
+              .cls-1 {
+                fill: #ffffff;
+              }
+            </style>
+          </defs>
+          <g id="Layer_2" data-name="Layer 2">
+            <g id="Layer_1-2" data-name="Layer 1">
+              <path
+                class="cls-1"
+                d="M313.41,104.66c-7-14.19-70.94-28.07-84.13-34.49L184.63,12.36C178.58,4.11,169.36,0,159.51,0s-19.07,4.1-25.12,12.36L89.73,70.17c-13.68,6.61-76.88,20-83.93,34.89C-1.88,116.24-2,131.32,6,142.34l43.46,61.8-1.59,65.79A30.65,30.65,0,0,0,57,293.46c7.47,7.57,16.61,10.43,26.71,9.37a15.42,15.42,0,0,0,4.39-1l71.37-19.94c5.22,1.21,76.84,22.39,80.14,21.13q12.76,0,22.33-9.56a30.69,30.69,0,0,0,9.17-23.53l-1.6-65.39,43.86-62.2C321.54,131.26,321.27,115.73,313.41,104.66Z"
+              />
+            </g>
+          </g>
+        </svg>
+        <div class="hudValue" id="scoreVal">0</div>
+      </div>
+    </div>
+
+    <!-- Bottom-left: HP only -->
+    <div id="hpHud" aria-hidden="false" title="HP">
+      <div class="hudRow" id="hpRow" aria-hidden="false">
+        <!-- Watermelone hp icon (updated knife SVG) -->
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 258.37 373.18" id="hpIcon">
+          <defs>
+            <style>
+              .cls-3 {
+                fill: #ffffff;
+                stroke: #ffffff;
+                stroke-miterlimit: 10;
+                stroke-width: 28px;
+              }
+            </style>
+          </defs>
+          <g id="Layer_2" data-name="Layer 2">
+            <g id="Layer_1-2" data-name="Layer 1">
+              <path
+                class="cls-3"
+                d="M164.3,168.77l49.1,28.12L147.8,311.46q-19.44,34-57.08,44.19t-71.61-9.21L206.53,19.1l32.74,18.74Z"
+              />
+            </g>
+          </g>
+        </svg>
+        <div class="hudValue" id="hpVal">3</div>
+      </div>
+    </div>
+
+    <canvas id="game"></canvas>
+    <script>
+      const canvas = document.getElementById("game");
+      const ctx = canvas.getContext("2d");
+      const topHUD = document.getElementById("topHUD");
+      const hpHud = document.getElementById("hpHud");
+      const bestValEl = document.getElementById("bestVal");
+      const scoreValEl = document.getElementById("scoreVal");
+      const hpValEl = document.getElementById("hpVal");
+
+      let W,
+        H,
+        DPR = 1;
+      let running = false;
+      let lastTime = 0;
+
+      // baseHP persists across rounds in a session; starts at 3
+      let baseHP = 3;
+
+      const player = { x: 0, y: 0, r: 20, alive: true };
+      const target = {
+        x: 0,
+        y: 0,
+        r: 50,
+        cx: null,
+        tx: null,
+        animSpeed: 0.12,
+        angle: 0,
+        spinSpeed: 0,
+        spinTarget: 0,
+        spinState: "idle",
+        spinTimer: 0,
+        spinDuration: 0,
+        stuck: [],
+        bounceTimer: 0,
+        bounceDuration: 0,
+        bounceAmp: 0,
+        bounceOffsetX: 0,
+        bounceOffsetY: 0,
+        hp: 3,
+        destroyed: false,
+        // scale-up animation state (visual only)
+        currentScale: 1,
+        scaleTimer: 999,
+        scaleDuration: 0,
+      };
+      const knives = [];
+      const debris = []; // falling pieces (watermelon parts + falling knives + hit particles + explosion particles)
+      let score = 0;
+      let highScore = 0;
+      let highScoreLoaded = false;
+      let gameOverCalled = false;
+      let isMuted = false;
+      let sdkReadyCalled = false;
+
+      // single-throw gating: true when player may throw the next knife (also controls static knife visibility)
+      let canThrow = true;
+      let prevCanThrow = false;
+
+      // screen flash & shake for collision sequence
+      let flashTimer = 999;
+      let flashDuration = 0;
+      let flashAlpha = 0;
+      let shakeTimer = 999;
+      let shakeDuration = 0;
+      let shakeAmp = 0;
+
+      // player bottom knife fade-in state
+      let playerKnifeAlpha = 0;
+      let playerKnifeFadeTimer = 999;
+      let playerKnifeFadeDuration = 0.18;
+
+      // small helper for consistent knife render sizes across the game
+      function knifeRenderSize(r) {
+        return Math.max(12, Math.floor(r * 3));
+      }
+
+      // update HUD text values
+      function updateHUD() {
+        bestValEl.textContent = highScoreLoaded ? Math.max(0, highScore || 0) : '...';
+        scoreValEl.textContent = Math.max(0, score || 0);
+        // show current hp for the watermelon; ensure a sensible fallback
+        hpValEl.textContent = Math.max(0, typeof target.hp === "number" ? target.hp : baseHP);
+      }
+
+      function getSDK() {
+        return window.AtomicGuestSDK || window.AtomicGuestSDK;
+      }
+
+      async function loadBestScore() {
+        try {
+          const sdk = getSDK();
+          if (!sdk) return;
+          await sdk.ready();
+          const saved = sdk.gameState && typeof sdk.gameState.highScore === "number" ? sdk.gameState.highScore : 0;
+          highScore = Math.max(0, saved || 0);
+          highScoreLoaded = true;
+          updateHUD();
+        } catch (e) {}
+      }
+
+      function saveBestScore() {
+        try {
+          const sdk = getSDK();
+          if (!sdk) return;
+          sdk.singlePlayer.actions.saveGameState({ gameState: { highScore } });
+        } catch (e) {}
+      }
+
+      // POOLED SOUNDS (user requested)
+      const POOL_SIZE = 4; // how many simultaneous copies per sound
+
+      function makePool(src, size = POOL_SIZE) {
+        const pool = Array.from({ length: size }, () => {
+          const a = new Audio(src);
+          a.preload = "auto";
+          a.volume = isMuted ? 0 : 1;
+          return a;
+        });
+        let index = 0;
+
+        return {
+          play() {
+            if (isMuted) return;
+            const a = pool[index];
+            a.currentTime = 0; // rewind
+            const p = a.play();
+            if (p && p.catch) p.catch(() => {});
+            index = (index + 1) % pool.length;
+          },
+          setVolume(vol) {
+            pool.forEach((a) => (a.volume = vol));
+          },
+        };
+      }
+
+      // --- SOUNDS ---
+      const sounds = {
+        appear: makePool(
+          "https://lqy3lriiybxcejon.public.blob.vercel-storage.com/3dd3d771-c93d-4aff-8257-96919f374516/Appear-IOm8oz2oQHhrgAaIjaosYzNPnyzy7T.mp3?Q5VE",
+        ),
+        explode: makePool(
+          "https://lqy3lriiybxcejon.public.blob.vercel-storage.com/3dd3d771-c93d-4aff-8257-96919f374516/Explode-7aDs3Xq84czlSTN2GXSvH3plhAQqxv.mp3?2Hht",
+        ),
+        throw: [
+          makePool(
+            "https://lqy3lriiybxcejon.public.blob.vercel-storage.com/3dd3d771-c93d-4aff-8257-96919f374516/Knife_Throw_1-YfopT1RvHF2HUoLRkddcMmo9Gz5n2n.mp3?oYqh",
+          ),
+          makePool(
+            "https://lqy3lriiybxcejon.public.blob.vercel-storage.com/3dd3d771-c93d-4aff-8257-96919f374516/Knife_Throw_2-gMlDHhz97g5JBd6to7JOS3NzFWF6iV.mp3?ae31",
+          ),
+        ],
+        hit: [
+          makePool(
+            "https://lqy3lriiybxcejon.public.blob.vercel-storage.com/3dd3d771-c93d-4aff-8257-96919f374516/Knife_Hit_1-MGSyypO17gDSODOm9V7ORk5JLBNkLH.mp3?qaGD",
+          ),
+          makePool(
+            "https://lqy3lriiybxcejon.public.blob.vercel-storage.com/3dd3d771-c93d-4aff-8257-96919f374516/Knife_Hit_2-rhQyWAmeCpE72NmCkCdYSu3WpHXAtp.mp3?ylBs",
+          ),
+          makePool(
+            "https://lqy3lriiybxcejon.public.blob.vercel-storage.com/3dd3d771-c93d-4aff-8257-96919f374516/Knife_Hit_3-8cCwwKztPWgN2k0d2R70dnPhfZKlWm.mp3?RjD4",
+          ),
+        ],
+        // new stick/success sounds requested
+        stick: [
+          makePool(
+            "https://lqy3lriiybxcejon.public.blob.vercel-storage.com/3dd3d771-c93d-4aff-8257-96919f374516/Hit_1-sHw4FlVsUnhwSPlaUHDmKR7TC8EyHd.mp3?utN0",
+          ),
+          makePool(
+            "https://lqy3lriiybxcejon.public.blob.vercel-storage.com/3dd3d771-c93d-4aff-8257-96919f374516/Hit_2-1UXyqU7vAZTC29QK6TLmeDmYoO1vYV.mp3?oup4",
+          ),
+          makePool(
+            "https://lqy3lriiybxcejon.public.blob.vercel-storage.com/3dd3d771-c93d-4aff-8257-96919f374516/Hit_3-pwMegciemf0dQoXVFshu9AIbL3Ibyn.mp3?fpgW",
+          ),
+        ],
+      };
+
+      function playSound(s) {
+        if (isMuted || !s) return;
+        try {
+          const p = s.play();
+          if (p && p.catch) p.catch(() => {});
+        } catch (e) {}
+      }
+      function playRandom(arr) {
+        if (!arr || !arr.length) return;
+        const idx = Math.floor(Math.random() * arr.length);
+        playSound(arr[idx]);
+      }
+      // --- END SOUNDS ---
+
+      // assets
+      const targetImg = new Image();
+      targetImg.crossOrigin = "Anonymous";
+      let targetReady = false;
+      targetImg.onload = () => {
+        targetReady = true;
+        try {
+          const sdk = getSDK();
+          if (target.cx !== null && Math.abs(target.cx - target.tx) < 0.5 && !sdkReadyCalled && sdk?.singlePlayer?.actions?.ready) {
+            sdk.singlePlayer.actions.ready();
+            sdkReadyCalled = true;
+          }
+        } catch (e) {}
+      };
+      targetImg.onerror = () => {
+        targetReady = false;
+      };
+      targetImg.src =
+        "assets/r5-asset-01.png";
+
+      const knifeImg = new Image();
+      knifeImg.crossOrigin = "Anonymous";
+      let knifeReady = false;
+      knifeImg.onload = () => {
+        knifeReady = true;
+      };
+      knifeImg.onerror = () => {
+        knifeReady = false;
+      };
+      knifeImg.src =
+        "assets/r5-asset-02.png";
+
+      // watermelon part images
+      const partSrcs = [
+        "assets/r5-asset-03.png",
+        "assets/r5-asset-04.png",
+        "assets/r5-asset-05.png",
+        "assets/r5-asset-06.png",
+      ];
+      const partImgs = partSrcs.map((src) => {
+        const im = new Image();
+        im.crossOrigin = "Anonymous";
+        im.src = src;
+        return im;
+      });
+
+      // particle images for hit effect (updated as requested)
+      const particleSrcs = [
+        "assets/v4-asset-07.png",
+        "assets/v4-asset-08.png",
+      ];
+      const particleImgs = particleSrcs.map((src) => {
+        const im = new Image();
+        im.crossOrigin = "Anonymous";
+        im.src = src;
+        return im;
+      });
+
+      // --- Background continuous particles (bottom->top) ---
+      const bgParticleImg = new Image();
+      bgParticleImg.crossOrigin = "Anonymous";
+      bgParticleImg.src =
+        "assets/v4-asset-09.png";
+      const bgParticles = [];
+      let bgTargetCount = 5; // will be randomized 4..7 on init
+
+      // Updated spawn function per request; fade-in properties added for animation
+      function spawnBgParticle() {
+        const size = 500;
+        const x = rand(0, W);
+        const y = H + rand(0, Math.max(20, Math.floor(target.r * 1.2)));
+        const vy = -rand(500, 700); // px/s upward
+        const vx = rand(-18, 18) * 0.2; // slight horizontal drift
+        const alpha = rand(0.18, 0.9);
+        // fade-in animation controls
+        const fadeDuration = rand(0.6, 1.2);
+        bgParticles.push({ x, y, vx, vy, size, alpha, fadeTimer: 0, fadeDuration });
+      }
+
+      function ensureBgCount() {
+        while (bgParticles.length < bgTargetCount) spawnBgParticle();
+      }
+
+      function updateBG(dt) {
+        // update existing
+        for (let i = bgParticles.length - 1; i >= 0; i--) {
+          const p = bgParticles[i];
+          p.x += p.vx * dt;
+          p.y += p.vy * dt;
+          // advance fade timer for fade-in animation
+          p.fadeTimer = (p.fadeTimer || 0) + dt;
+          // small horizontal wrap so they don't vanish sideways
+          if (p.x < -p.size) p.x = W + p.size;
+          if (p.x > W + p.size) p.x = -p.size;
+          // remove when out of top
+          if (p.y < -p.size - 20) {
+            bgParticles.splice(i, 1);
+          }
+        }
+        // replenish to keep count steady
+        ensureBgCount();
+      }
+
+      function drawBackgroundParticles() {
+R5.bg(ctx,canvas.width,canvas.height);
+}
+
+      // === RESIZE CANVAS & RESPONSIVE SIZING ===
+      function resize() {
+        // Limit DPR to reduce GPU load on high-DPI mobile devices
+        DPR = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
+
+        // Force 2:3 aspect ratio (width:height)
+        const targetRatio = 2 / 3;
+        const screenRatio = window.innerWidth / window.innerHeight;
+
+        if (screenRatio > targetRatio) {
+          // Screen is wider than target ratio, fit to height
+          H = window.innerHeight;
+          W = H * targetRatio;
+        } else {
+          // Screen is taller than target ratio, fit to width
+          W = window.innerWidth;
+          H = W / targetRatio;
+        }
+
+        W = Math.max(320, Math.floor(W));
+        H = Math.max(568, Math.floor(H));
+        canvas.width = Math.floor(W * DPR);
+        canvas.height = Math.floor(H * DPR);
+        canvas.style.width = W + "px";
+        canvas.style.height = H + "px";
+        ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+
+        const minDim = Math.min(W, H);
+        const newTargetR = Math.max(28, Math.min(120, Math.floor(minDim * 0.18)));
+        target.r = newTargetR;
+
+        player.r = Math.max(8, Math.floor(target.r * 0.34));
+
+        target.tx = W * 0.5;
+        target.y = Math.max(target.r + 10, Math.floor(H * 0.22));
+
+        player.x = W * 0.5;
+        player.y = Math.min(H - Math.max(36, Math.floor(target.r * 1.8)), Math.floor(H * 0.86));
+
+        if (target.cx === null) {
+          target.cx = -target.r * 2;
+        } else {
+          target.cx = Math.max(-target.r * 2, Math.min(W + target.r * 2, target.cx));
+        }
+
+        for (let k of knives) k.r = player.r;
+        for (let s of target.stuck) {
+          s.dist = target.r * 0.85;
+          s.size = knifeRenderSize(player.r);
+        }
+
+        // ensure bg particles are within new bounds and maintain target count
+        for (let p of bgParticles) {
+          p.x = Math.max(-p.size, Math.min(W + p.size, p.x));
+        }
+        ensureBgCount();
+
+        // update HUD icon sizes to match scale
+        // Keep topHUD icons fixed via CSS (to match atomic button size).
+        // Only dynamically resize hpHud icons here so they remain proportional to target.
+        const icons = document.querySelectorAll("#hpHud svg");
+        const iconSize = Math.max(18, Math.floor(target.r * 0.36));
+        icons.forEach((s) => {
+          s.style.width = iconSize + "px";
+          s.style.height = iconSize + "px";
+        });
+        // adjust text size alongside icons (hpHud only)
+        const vals = document.querySelectorAll("#hpHud .hudValue");
+        vals.forEach((v) => {
+          v.style.fontSize = Math.max(12, Math.floor(iconSize * 0.9)) + "px";
+        });
+      }
+
+      function rand(min, max) {
+        return min + Math.random() * (max - min);
+      }
+
+      function startSpinPhase() {
+        const dir = Math.random() < 0.5 ? -1 : 1;
+        const speed = dir * rand(0.02, 0.06);
+        target.spinTarget = speed;
+        target.spinState = "spin";
+        target.spinTimer = 0;
+        target.spinDuration = rand(0.8, 1.6);
+      }
+
+      function startStopPhase() {
+        target.spinTarget = 0;
+        target.spinState = "stop";
+        target.spinTimer = 0;
+        target.spinDuration = rand(0.4, 0.9);
+      }
+
+      // === DEBRIS HELPERS ===
+      function createDebrisPart(img, x, y, size) {
+        const angle = rand(0, Math.PI * 2);
+        const speed = rand(700, 1400);
+        const vx = Math.cos(angle) * speed;
+        const vy = Math.sin(angle) * speed;
+        debris.push({
+          type: "part",
+          img,
+          x,
+          y,
+          vx,
+          vy,
+          baseVx: vx,
+          baseVy: vy,
+          ang: rand(0, Math.PI * 2),
+          angVel: (Math.random() < 0.5 ? -1 : 1) * rand(2, 10),
+          size,
+          life: 0,
+          ttl: rand(1.0, 2.2),
+          drag: rand(0.6, 1.6),
+          quad: true,
+          boost: rand(1.0, 2.6),
+        });
+      }
+      function createDebrisKnife(x, y, size, ang, dir, speed) {
+        const useDir = typeof dir === "number" ? dir : rand(0, Math.PI * 2);
+        const useSpeed = typeof speed === "number" ? speed : rand(700, 1400);
+        const vx = Math.cos(useDir) * useSpeed;
+        const vy = Math.sin(useDir) * useSpeed;
+        debris.push({
+          type: "knife",
+          img: knifeImg,
+          x,
+          y,
+          vx,
+          vy,
+          baseVx: vx,
+          baseVy: vy,
+          ang: typeof ang === "number" ? ang : rand(0, Math.PI * 2),
+          angVel: (Math.random() < 0.5 ? -1 : 1) * rand(4, 14),
+          size: size || knifeRenderSize(player.r),
+          life: 0,
+          ttl: rand(1.0, 2.2),
+          drag: rand(0.6, 1.6),
+          quad: true,
+          boost: rand(1.0, 2.6),
+        });
+      }
+
+      // create gentle falling hit particles (3-4 instances) -- unchanged
+      function createHitParticles(x, y, baseSize) {
+        const count = 3 + Math.floor(Math.random() * 2); // 3 or 4
+        for (let i = 0; i < count; i++) {
+          const img = particleImgs[Math.floor(Math.random() * particleImgs.length)];
+          debris.push({
+            type: "particle",
+            img,
+            x: x + rand(-baseSize * 0.12, baseSize * 0.12),
+            y: y + rand(-baseSize * 0.12, baseSize * 0.12),
+            vx: rand(-140, 140),
+            vy: rand(40, 220),
+            ang: rand(0, Math.PI * 2),
+            angVel: rand(-3, 3),
+            size: rand(baseSize * 0.05, baseSize * 0.1),
+            life: 0,
+            ttl: rand(0.9, 1.8),
+            drag: 0.05,
+            gravity: 2000, // px/s^2 downward
+            alpha: rand(0.45, 1.0),
+          });
+        }
+      }
+
+      // Explosion-specific small particles that go in random directions (7-10)
+      function createExplosionParticles(x, y) {
+        const count = 7 + Math.floor(Math.random() * 4); // 7..10
+        for (let i = 0; i < count; i++) {
+          const angle = rand(0, Math.PI * 2);
+          const speed = rand(300, 1100);
+          const vx = Math.cos(angle) * speed;
+          const vy = Math.sin(angle) * speed;
+          const img = particleImgs[Math.floor(Math.random() * particleImgs.length)];
+          debris.push({
+            type: "explosionParticle",
+            img,
+            x,
+            y,
+            vx,
+            vy,
+            baseVx: vx,
+            baseVy: vy,
+            ang: rand(0, Math.PI * 2),
+            angVel: rand(-6, 6),
+            size: rand(6, 18),
+            life: 0,
+            ttl: rand(0.9, 2.0),
+            drag: rand(0.2, 1.2),
+            quad: true,
+            boost: rand(1.2, 3.0),
+            alpha: rand(0.6, 1.0),
+          });
+        }
+      }
+
+      // easeOutBack for bouncy scale-up
+      function easeOutBack(t) {
+        const c1 = 1.70158;
+        const c3 = c1 + 1;
+        return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
+      }
+
+      // explode target -> spawn parts + convert stuck knives to debris
+      function explodeTarget() {
+        if (target.destroyed) return;
+        target.destroyed = true;
+
+        // play explode sound
+        playSound(sounds.explode);
+
+        // ensure player cannot throw and static knife is hidden during explosion until the next round starts
+        canThrow = false;
+
+        // increment baseHP so next round requires +1 knife (only when target is actually exploded)
+        baseHP = Math.max(3, baseHP) + 1;
+
+        // compute draw center at moment of explosion
+        const baseX = target.cx !== null ? target.cx : target.x;
+        const drawX = baseX + (target.bounceOffsetX || 0);
+        const drawY = target.y + (target.bounceOffsetY || 0);
+
+        // create 4 parts at same position (size matches target image size: diameter)
+        const partBaseSize = target.r * 2;
+        for (let i = 0; i < partImgs.length; i++) {
+          createDebrisPart(partImgs[i], drawX, drawY, partBaseSize);
+        }
+
+        // convert stuck knives into debris (preserve their visual size)
+        for (let s of target.stuck) {
+          const worldAngle = target.angle + s.relAngle;
+          const px = drawX + Math.cos(worldAngle) * s.dist;
+          const py = drawY + Math.sin(worldAngle) * s.dist;
+          const dir = Math.atan2(py - drawY, px - drawX) + rand(-0.6, 0.6);
+          const speed = rand(700, 1400);
+          createDebrisKnife(px, py, s.size, worldAngle + Math.PI / 2, dir, speed);
+        }
+
+        // create 7-10 small explosion particles radiating outward
+        createExplosionParticles(drawX, drawY);
+
+        // clear stuck and any active knives (they shouldn't persist)
+        target.stuck.length = 0;
+        knives.length = 0;
+
+        // small haptic
+        try {
+          const sdk = getSDK();
+          if (sdk?.hapticFeedback) sdk.hapticFeedback();
+        } catch (e) {}
+
+        // small explosion shake -- decreased duration per request
+        shakeTimer = 0;
+        shakeDuration = 0.35;
+        shakeAmp = Math.min(48, Math.max(12, target.r * 0.9));
+
+        // schedule target reappearance after a short delay so gameplay continues
+        setTimeout(() => {
+          target.destroyed = false;
+          // use the updated baseHP for next round
+          target.hp = baseHP;
+          target.stuck.length = 0;
+          // small pop animation
+          target.bounceTimer = 0;
+          target.bounceDuration = 0.2;
+          target.bounceAmp = Math.min(48, 10);
+          // ensure player knife is back after explosion
+          canThrow = true;
+          // start bouncy scale-up for the new target appearance
+          target.currentScale = 0;
+          target.scaleTimer = 0;
+          target.scaleDuration = 0.7;
+          updateHUD();
+          // play appear sound for reappearing target
+          playSound(sounds.appear);
+        }, 1400);
+      }
+
+      // === GAME RESET ===
+      function resetGame() {
+        running = true;
+        gameOverCalled = false;
+        score = 0;
+        knives.length = 0;
+        debris.length = 0;
+        player.alive = true;
+        lastTime = performance.now();
+        target.angle = 0;
+        target.spinSpeed = 0;
+        target.spinTarget = 0;
+        target.spinTimer = 0;
+        target.stuck.length = 0;
+        target.bounceTimer = 0;
+        target.bounceDuration = 0;
+        target.bounceAmp = 0;
+        target.bounceOffsetX = 0;
+        target.bounceOffsetY = 0;
+        // reset baseHP to initial value per request
+        baseHP = 3;
+        // set hp for this new round from baseHP (baseHP only increases when an explosion has occurred)
+        target.hp = baseHP;
+        target.destroyed = false;
+        canThrow = true;
+        // reset flash/shake
+        flashTimer = 999;
+        shakeTimer = 999;
+        // set up scale-up animation for the round start
+        target.currentScale = 0;
+        target.scaleTimer = 0;
+        target.scaleDuration = 0.7;
+        startSpinPhase();
+        // start bottom knife fade-in
+        playerKnifeAlpha = 0;
+        playerKnifeFadeTimer = 0;
+        // show HP HUD during gameplay
+        hpHud.style.display = "flex";
+        updateHUD();
+        // play appear sound on new round (user initiated)
+        playSound(sounds.appear);
+      }
+
+      // === GAME OVER ===
+      function callGameOver() {
+        if (gameOverCalled) return;
+        gameOverCalled = true;
+        running = false;
+        // reset target HP on game over as requested
+        target.hp = 3;
+        updateHUD();
+
+        try {
+          const sdk = getSDK();
+          if (sdk?.hapticFeedback) sdk.hapticFeedback();
+        } catch (e) {}
+        try {
+          const sdk = getSDK();
+          if (sdk?.singlePlayer?.actions?.gameOver) sdk.singlePlayer.actions.gameOver({ score });
+        } catch (e) {}
+
+        if (score > highScore) {
+          highScore = score;
+          saveBestScore();
+        }
+        updateHUD();
+
+        // trigger a shake on game over as well (HUD is DOM, so it stays fixed)
+        shakeTimer = 0;
+        shakeDuration = 0.6;
+        shakeAmp = Math.min(48, Math.max(12, target.r * 0.9));
+
+        // On game over we keep menu hidden (per original behavior); HP should remain visible only if gameplay is shown.
+        // Here we keep HP visible until a menu is shown explicitly.
+      }
+
+      // === THROW KNIFE ===
+      function throwKnife() {
+        if (!running || !canThrow) return;
+        const perFrameSpeed = Math.max(8, Math.floor(player.r * 0.5));
+        const speedMultiplier = 3.5;
+        canThrow = false;
+        knives.push({
+          x: player.x,
+          y: player.y - player.r,
+          r: player.r,
+          speed: perFrameSpeed * 60 * speedMultiplier,
+          z: 0,
+          ang: 0,
+          angVel: 0,
+          vy: 0,
+          vx: 0,
+          falling: false,
+        });
+        // play throw sound (random)
+        playRandom(sounds.throw);
+        try {
+          const sdk = getSDK();
+          if (sdk?.hapticFeedback) sdk.hapticFeedback();
+        } catch (e) {}
+      }
+
+      // === UPDATE ===
+      function update(dt) {
+        if (flashTimer < 999) flashTimer += dt;
+        if (shakeTimer < 999) shakeTimer += dt;
+
+        // handle player bottom knife fade-in when canThrow becomes true
+        if (!prevCanThrow && canThrow) {
+          playerKnifeFadeTimer = 0;
+          playerKnifeAlpha = 0;
+        }
+        if (playerKnifeFadeTimer < playerKnifeFadeDuration) {
+          playerKnifeFadeTimer += dt;
+          const p = Math.min(1, playerKnifeFadeTimer / Math.max(0.0001, playerKnifeFadeDuration));
+          playerKnifeAlpha = p;
+        } else if (!canThrow) {
+          playerKnifeAlpha = 0;
+        } else {
+          playerKnifeAlpha = Math.min(1, playerKnifeAlpha);
+        }
+
+        prevCanThrow = canThrow;
+
+        // update scale animation (visual only)
+        if (target.scaleTimer < target.scaleDuration) {
+          target.scaleTimer += dt;
+          const t = Math.min(1, Math.max(0, target.scaleTimer / Math.max(0.0001, target.scaleDuration)));
+          target.currentScale = easeOutBack(t);
+          if (target.currentScale < 0) target.currentScale = 0;
+          // clamp a bit to avoid huge overshoot visually
+          if (target.currentScale > 1.15) target.currentScale = 1.15;
+          if (t >= 1) target.currentScale = 1;
+        } else {
+          target.currentScale = 1;
+        }
+
+        if (target.cx !== null && target.tx !== null) {
+          const dx = target.tx - target.cx;
+          if (Math.abs(dx) > 0.25) {
+            const perFrameFactor = target.animSpeed;
+            const factor = 1 - Math.pow(1 - perFrameFactor, Math.max(0, dt * 60));
+            target.cx += dx * factor;
+          } else {
+            target.cx = target.tx;
+            if (targetReady && !sdkReadyCalled) {
+              try {
+                const sdk = getSDK();
+                if (sdk?.singlePlayer?.actions?.ready) sdk.singlePlayer.actions.ready();
+              } catch (e) {}
+              sdkReadyCalled = true;
+            }
+          }
+        }
+
+        target.spinTimer += dt;
+        const perFrameSpinApproach = 0.08;
+        const spinApproach = 1 - Math.pow(1 - perFrameSpinApproach, Math.max(0, dt * 60));
+        target.spinSpeed += (target.spinTarget - target.spinSpeed) * spinApproach;
+        target.angle += target.spinSpeed * dt * 60;
+        if (target.angle > Math.PI * 2 || target.angle < -Math.PI * 2) target.angle = target.angle % (Math.PI * 2);
+
+        if (target.spinState === "spin") {
+          if (target.spinTimer >= target.spinDuration) startStopPhase();
+        } else if (target.spinState === "stop") {
+          if (
+            (Math.abs(target.spinSpeed) < 0.002 && target.spinTimer >= target.spinDuration) ||
+            target.spinTimer >= target.spinDuration + 0.6
+          ) {
+            startSpinPhase();
+          }
+        }
+
+        if (target.bounceTimer < target.bounceDuration && target.bounceDuration > 0) {
+          target.bounceTimer += dt;
+          const p = Math.min(1, target.bounceTimer / target.bounceDuration);
+          const quickPort = 0.15;
+          if (p < quickPort) {
+            const t = p / quickPort;
+            const easeOut = Math.sin((t * Math.PI) / 2);
+            target.bounceOffsetY = -target.bounceAmp * (1.15 - 0.25 * t) * easeOut;
+            target.bounceOffsetX = Math.sin(t * Math.PI * 6) * (target.bounceAmp * 0.12);
+          } else {
+            const s = (p - quickPort) / (1 - quickPort);
+            const freq = 8 + 6 * s;
+            const decay = Math.exp(-6 * s);
+            target.bounceOffsetY = -target.bounceAmp * 0.9 * Math.sin(s * Math.PI * freq) * decay;
+            target.bounceOffsetX = Math.sin(s * Math.PI * (freq * 0.6)) * (target.bounceAmp * 0.08) * Math.exp(-4 * s);
+          }
+        } else {
+          target.bounceOffsetX = 0;
+          target.bounceOffsetY = 0;
+        }
+
+        const centerX = target.cx !== null ? target.cx : target.x;
+        const centerY = target.y;
+        for (let k of knives) {
+          if (k.falling) {
+            k.vy = (k.vy || 0) + 1800 * dt;
+            k.y += k.vy * dt;
+            k.x += (k.vx || 0) * dt;
+            k.ang = (k.ang || 0) + (k.angVel || 0) * dt;
+            if (k.y > H + Math.max(80, player.r * 2)) {
+              k.remove = true;
+              callGameOver();
+            }
+            continue;
+          }
+
+          k.y -= k.speed * dt;
+          if (k.y < -100) {
+            k.remove = true;
+            canThrow = true;
+          }
+          if (target.destroyed) continue;
+          const dx = k.x - centerX;
+          const dy = k.y - centerY;
+          if (Math.sqrt(dx * dx + dy * dy) < target.r) {
+            const angleToCenter = Math.atan2(dy, dx);
+            let rel = angleToCenter - target.angle;
+            rel = ((rel + Math.PI) % (2 * Math.PI)) - Math.PI;
+            const dist = target.r * 0.85;
+            const size = knifeRenderSize(k.r);
+
+            const newPx = centerX + Math.cos(angleToCenter) * dist;
+            const newPy = centerY + Math.sin(angleToCenter) * dist;
+
+            let collided = false;
+            for (let s of target.stuck) {
+              const existingWorldAngle = target.angle + s.relAngle;
+              const ex = centerX + Math.cos(existingWorldAngle) * s.dist;
+              const ey = centerY + Math.sin(existingWorldAngle) * s.dist;
+              const ddx = ex - newPx;
+              const ddy = ey - newPy;
+              const distBetween = Math.sqrt(ddx * ddx + ddy * ddy);
+              const threshold = (s.size + size) * 0.05;
+              if (distBetween < threshold) {
+                collided = true;
+                break;
+              }
+            }
+
+            if (collided) {
+              flashTimer = 0;
+              flashDuration = 0.18;
+              flashAlpha = 0.9;
+              shakeTimer = 0;
+              shakeDuration = 0.28;
+              shakeAmp = Math.min(18, Math.max(6, target.r * 0.18));
+
+              k.falling = true;
+              k.vy = 0;
+              k.vx = (Math.random() < 0.5 ? -1 : 1) * rand(30, 140);
+              k.angVel = (Math.random() < 0.5 ? -1 : 1) * rand(6, 18);
+              k.ang = 0;
+
+              canThrow = false;
+
+              // play a random hit sound when you collide a knife and will lose
+              playRandom(sounds.hit);
+
+              try {
+                window.AtomicGuestSDK.singlePlayer.actions.hapticFeedback();
+              } catch (e) {}
+
+              continue;
+            }
+
+            // spawn hit particles at point of impact
+            createHitParticles(newPx, newPy, target.r * 2);
+
+            target.stuck.push({ relAngle: rel, dist: dist, size: size, selfRot: Math.PI });
+            k.remove = true;
+            score++;
+            updateHUD();
+            canThrow = true;
+            target.hp = Math.max(0, (target.hp || baseHP) - 1);
+            updateHUD();
+            target.bounceTimer = 0;
+            target.bounceDuration = 0.28;
+            target.bounceAmp = Math.min(48, 14 + target.stuck.length * 1.6);
+
+            // play a random stick sound when a knife successfully sticks
+            playRandom(sounds.stick);
+
+            if (target.hp <= 0) {
+              explodeTarget();
+            }
+          }
+        }
+        for (let i = knives.length - 1; i >= 0; i--) {
+          if (knives[i].remove) knives.splice(i, 1);
+        }
+
+        // update debris (apply quadratic-speed-increase for parts/knives/explosion particles)
+        for (let i = debris.length - 1; i >= 0; i--) {
+          const d = debris[i];
+          d.life += dt;
+
+          if (d.type === "particle") {
+            // apply gravity
+            d.vy += (d.gravity || 900) * dt;
+            // light horizontal drag
+            d.vx *= 1 - Math.min(0.99, (d.drag || 0.05) * dt * 60);
+            d.x += d.vx * dt;
+            d.y += d.vy * dt;
+            d.ang += (d.angVel || 0) * dt;
+          } else {
+            // parts, knives, explosionParticle: apply drag then a quadratic life-based speed multiplier
+            // compute normalized life [0..1]
+            const tnorm = Math.min(1, Math.max(0, (d.life || 0) / (d.ttl || 1)));
+            const quadMul = 1 + tnorm * tnorm * (d.boost || 1.5); // speed increases with square of normalized life
+            const dragFactor = 1 - Math.min(0.999, (d.drag || 0.9) * dt);
+            // apply drag to base velocity
+            d.vx *= dragFactor;
+            d.vy *= dragFactor;
+            // movement uses the boosted speed
+            d.x += d.vx * dt * quadMul;
+            d.y += d.vy * dt * quadMul;
+            d.ang += (d.angVel || 0) * dt;
+          }
+
+          if (d.life > (d.ttl || 1.5) || d.x < -500 || d.x > W + 500 || d.y < -500 || d.y > H + 500) {
+            debris.splice(i, 1);
+          }
+        }
+      }
+
+      // === DRAW ===
+      function draw() {
+        // NOTE: canvas is cleared in the main loop; this draws foreground/game elements on top of background particles
+
+        let shakeX = 0,
+          shakeY = 0;
+        // Restore shake for all states (gameOver and exploding included); HUD is DOM so remains unaffected.
+        if (shakeTimer < shakeDuration) {
+          const p = Math.min(1, shakeTimer / shakeDuration);
+          const decay = 1 - p;
+          shakeX = (Math.random() * 2 - 1) * shakeAmp * decay;
+          shakeY = (Math.random() * 2 - 1) * (shakeAmp * 0.6) * decay;
+        }
+
+        ctx.save();
+        ctx.translate(shakeX, shakeY);
+
+        // compute the watermelon draw center
+        const baseX = target.cx !== null ? target.cx : target.x;
+        const drawX = baseX + (target.bounceOffsetX || 0);
+        const drawY = target.y + (target.bounceOffsetY || 0);
+
+        const jobs = [];
+
+        // flying knives
+        for (let k of knives) {
+          jobs.push({
+            z: -1,
+            fn: () => {
+              if (knifeReady) {
+                ctx.save();
+                const kSize = knifeRenderSize(k.r);
+                const imgW = knifeImg.naturalWidth || knifeImg.width || 1;
+                const imgH = knifeImg.naturalHeight || knifeImg.height || 1;
+                const scale = kSize / Math.max(imgW, imgH);
+                const drawW = imgW * scale;
+                const drawH = imgH * scale;
+                ctx.translate(k.x, k.y);
+                ctx.rotate(k.ang || 0);
+                try {
+                  ctx.drawImage(knifeImg, -drawW / 2, -drawH / 2, drawW, drawH);
+                } catch (e) {
+                  ctx.fillStyle = "yellow";
+                  ctx.beginPath();
+                  ctx.arc(0, 0, k.r, 0, Math.PI * 2);
+                  ctx.fill();
+                }
+                ctx.restore();
+              } else {
+                ctx.save();
+                ctx.translate(k.x, k.y);
+                ctx.rotate(k.ang || 0);
+                ctx.fillStyle = "yellow";
+                ctx.beginPath();
+                ctx.arc(0, 0, k.r, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.restore();
+              }
+            },
+          });
+        }
+
+        // target (if not destroyed)
+        if (!target.destroyed) {
+          jobs.push({
+            z: 3.5,
+            fn: () => {
+              if (targetReady) {
+                // apply scale (visual only)
+                const baseSize = target.r * 2;
+                const size = baseSize * (target.currentScale || 1);
+                ctx.save();
+                ctx.translate(drawX, drawY);
+                ctx.rotate(target.angle);
+                ctx.beginPath();
+                ctx.arc(0, 0, (target.r + 2) * (target.currentScale || 1), 0, Math.PI * 2);
+                ctx.closePath();
+                ctx.clip();
+                try {
+                  ctx.drawImage(targetImg, -size / 2, -size / 2, size, size);
+                } catch (e) {
+                  ctx.fillStyle = "red";
+                  ctx.beginPath();
+                  ctx.arc(0, 0, target.r * (target.currentScale || 1), 0, Math.PI * 2);
+                  ctx.fill();
+                }
+                ctx.restore();
+              } else {
+                ctx.fillStyle = "red";
+                ctx.beginPath();
+                ctx.arc(drawX, drawY, target.r * (target.currentScale || 1), 0, Math.PI * 2);
+                ctx.fill();
+              }
+            },
+          });
+
+          // stuck knives drawn attached (respect visual scale for position & size)
+          for (let s of target.stuck) {
+            jobs.push({
+              z: 2,
+              fn: () => {
+                const worldAngle = target.angle + s.relAngle;
+                const scaledDist = (s.dist || target.r * 0.85) * (target.currentScale || 1);
+                const px = drawX + Math.cos(worldAngle) * scaledDist;
+                const py = drawY + Math.sin(worldAngle) * scaledDist;
+                const scaledSize = (s.size || knifeRenderSize(player.r)) * (target.currentScale || 1);
+                if (knifeReady) {
+                  ctx.save();
+                  ctx.translate(px, py);
+                  ctx.rotate(worldAngle + Math.PI / 2 + (s.selfRot || 0));
+                  const imgW = knifeImg.naturalWidth || knifeImg.width || 1;
+                  const imgH = knifeImg.naturalHeight || knifeImg.height || 1;
+                  const scale = scaledSize / Math.max(imgW, imgH);
+                  const drawW = imgW * scale;
+                  const drawH = imgH * scale;
+                  try {
+                    ctx.drawImage(knifeImg, -drawW / 2, -drawH / 2, drawW, drawH);
+                  } catch (e) {
+                    ctx.fillStyle = "yellow";
+                    ctx.beginPath();
+                    ctx.arc(0, 0, scaledSize / 3, 0, Math.PI * 2);
+                    ctx.fill();
+                  }
+                  ctx.restore();
+                } else {
+                  ctx.fillStyle = "yellow";
+                  ctx.beginPath();
+                  ctx.arc(px, py, scaledSize / 3, 0, Math.PI * 2);
+                  ctx.fill();
+                }
+              },
+            });
+          }
+        }
+
+        // debris drawing (on top of target area)
+        for (let d of debris) {
+          jobs.push({
+            z: 3.2,
+            fn: () => {
+              if (d.type === "part") {
+                if (d.img && d.img.complete) {
+                  ctx.save();
+                  ctx.translate(d.x, d.y);
+                  ctx.rotate(d.ang);
+                  const imgW = d.img.naturalWidth || d.img.width || 1;
+                  const imgH = d.img.naturalHeight || d.img.height || 1;
+                  const scale = (d.size || target.r * 2) / Math.max(imgW, imgH);
+                  const drawW = imgW * scale;
+                  const drawH = imgH * scale;
+                  try {
+                    ctx.drawImage(d.img, -drawW / 2, -drawH / 2, drawW, drawH);
+                  } catch (e) {
+                    ctx.fillStyle = "pink";
+                    ctx.beginPath();
+                    ctx.arc(0, 0, d.size || target.r * 2, 0, Math.PI * 2);
+                    ctx.fill();
+                  }
+                  ctx.restore();
+                } else {
+                  ctx.fillStyle = "pink";
+                  ctx.beginPath();
+                  ctx.arc(d.x, d.y, d.size || target.r * 2, 0, Math.PI * 2);
+                  ctx.fill();
+                }
+              } else if (d.type === "knife") {
+                if (knifeReady) {
+                  ctx.save();
+                  ctx.translate(d.x, d.y);
+                  ctx.rotate(d.ang);
+                  const imgW = knifeImg.naturalWidth || knifeImg.width || 1;
+                  const imgH = knifeImg.naturalHeight || knifeImg.height || 1;
+                  const scale = (d.size || knifeRenderSize(player.r)) / Math.max(imgW, imgH);
+                  const drawW = imgW * scale;
+                  const drawH = imgH * scale;
+                  try {
+                    ctx.drawImage(knifeImg, -drawW / 2, -drawH / 2, drawW, drawH);
+                  } catch (e) {
+                    ctx.fillStyle = "yellow";
+                    ctx.beginPath();
+                    ctx.arc(0, 0, d.size || player.r, 0, Math.PI * 2);
+                    ctx.fill();
+                  }
+                  ctx.restore();
+                } else {
+                  ctx.fillStyle = "yellow";
+                  ctx.beginPath();
+                  ctx.arc(d.x, d.y, d.size || player.r, 0, Math.PI * 2);
+                  ctx.fill();
+                }
+              } else if (d.type === "particle") {
+                // apply random transparency per particle (fades over life)
+                const lifeFade = Math.max(0, 1 - d.life / (d.ttl || 1.0));
+                const alpha = (typeof d.alpha === "number" ? d.alpha : 1) * lifeFade;
+                if (d.img && d.img.complete) {
+                  ctx.save();
+                  ctx.translate(d.x, d.y);
+                  ctx.rotate(d.ang);
+                  ctx.globalAlpha = alpha;
+                  const imgW = d.img.naturalWidth || d.img.width || 1;
+                  const imgH = d.img.naturalHeight || d.img.height || 1;
+                  const scale = (d.size || 12) / Math.max(imgW, imgH);
+                  const drawW = imgW * scale;
+                  const drawH = imgH * scale;
+                  try {
+                    ctx.drawImage(d.img, -drawW / 2, -drawH / 2, drawW, drawH);
+                  } catch (e) {
+                    ctx.fillStyle = "white";
+                    ctx.beginPath();
+                    ctx.arc(0, 0, d.size || 6, 0, Math.PI * 2);
+                    ctx.fill();
+                  }
+                  ctx.restore();
+                } else {
+                  ctx.save();
+                  ctx.globalAlpha = alpha;
+                  ctx.fillStyle = "white";
+                  ctx.beginPath();
+                  ctx.arc(d.x, d.y, d.size || 6, 0, Math.PI * 2);
+                  ctx.fill();
+                  ctx.restore();
+                }
+              } else if (d.type === "explosionParticle") {
+                // small explosion particles with fade
+                const lifeFade = Math.max(0, 1 - d.life / (d.ttl || 1.0));
+                const alpha = (typeof d.alpha === "number" ? d.alpha : 1) * lifeFade;
+                if (d.img && d.img.complete) {
+                  ctx.save();
+                  ctx.translate(d.x, d.y);
+                  ctx.rotate(d.ang);
+                  ctx.globalAlpha = alpha;
+                  const imgW = d.img.naturalWidth || d.img.width || 1;
+                  const imgH = d.img.naturalHeight || d.img.height || 1;
+                  const scale = (d.size || 12) / Math.max(imgW, imgH);
+                  const drawW = imgW * scale;
+                  const drawH = imgH * scale;
+                  try {
+                    ctx.drawImage(d.img, -drawW / 2, -drawH / 2, drawW, drawH);
+                  } catch (e) {
+                    ctx.fillStyle = "white";
+                    ctx.beginPath();
+                    ctx.arc(0, 0, d.size || 6, 0, Math.PI * 2);
+                    ctx.fill();
+                  }
+                  ctx.restore();
+                } else {
+                  ctx.save();
+                  ctx.globalAlpha = alpha;
+                  ctx.fillStyle = "white";
+                  ctx.beginPath();
+                  ctx.arc(d.x, d.y, d.size || 6, 0, Math.PI * 2);
+                  ctx.fill();
+                  ctx.restore();
+                }
+              }
+            },
+          });
+        }
+
+        // player (static bottom knife) - draw with fade-in alpha when appearing
+        jobs.push({
+          z: 3,
+          fn: () => {
+            if (playerKnifeAlpha <= 0) return;
+            ctx.save();
+            ctx.globalAlpha = playerKnifeAlpha;
+            if (knifeReady) {
+              const pSize = knifeRenderSize(player.r);
+              const imgW = knifeImg.naturalWidth || knifeImg.width || 1;
+              const imgH = knifeImg.naturalHeight || knifeImg.height || 1;
+              const scale = pSize / Math.max(imgW, imgH);
+              const drawW = imgW * scale;
+              const drawH = imgH * scale;
+              ctx.translate(player.x, player.y);
+              try {
+                ctx.drawImage(knifeImg, -drawW / 2, -drawH / 2, drawW, drawH);
+              } catch (e) {
+                ctx.fillStyle = "lime";
+                ctx.beginPath();
+                ctx.arc(0, 0, player.r, 0, Math.PI * 2);
+                ctx.fill();
+              }
+              ctx.restore();
+            } else {
+              ctx.translate(player.x, player.y);
+              ctx.fillStyle = "lime";
+              ctx.beginPath();
+              ctx.arc(0, 0, player.r, 0, Math.PI * 2);
+              ctx.fill();
+              ctx.restore();
+            }
+          },
+        });
+
+        jobs.sort((a, b) => a.z - b.z);
+        for (let job of jobs) job.fn();
+
+        ctx.restore();
+
+        if (flashTimer < flashDuration) {
+          const p = Math.min(1, flashTimer / flashDuration);
+          const alpha = flashAlpha * (1 - p);
+          ctx.save();
+          ctx.fillStyle = "rgba(255,255,255," + alpha.toFixed(3) + ")";
+          ctx.fillRect(0, 0, W, H);
+          ctx.restore();
+        }
+      }
+
+      // === LOOP ===
+      function loop(now) {
+        const rawDt = lastTime ? (now - lastTime) / 1000 : 0;
+        const dt = Math.min(rawDt, 0.05);
+
+        // update background particles always
+        updateBG(dt);
+
+        // clear canvas once per frame
+        ctx.clearRect(0, 0, W, H);
+
+        // draw background particles first
+        drawBackgroundParticles();
+
+        // if running, update & draw the game (foreground)
+        if (running) {
+          update(dt);
+          draw();
+        } else {
+          // intentionally no canvas text HUD — icons are used instead
+        }
+
+        lastTime = now;
+        requestAnimationFrame(loop);
+      }
+
+      // === INIT ===
+      function init() {
+        resize();
+        if (!target.spinState || target.spinState === "idle") {
+          target.spinSpeed = 0;
+          startSpinPhase();
+        }
+        // choose background particle count 4..7 and populate
+        bgTargetCount = 4 + Math.floor(Math.random() * 4); // 4..7
+        bgParticles.length = 0;
+        ensureBgCount();
+
+        loadBestScore();
+        try {
+          const sdk = getSDK();
+          if (sdk?.singlePlayer?.actions?.ready && targetReady && Math.abs(target.cx - target.tx) < 0.5) {
+            sdk.singlePlayer.actions.ready();
+            sdkReadyCalled = true;
+          }
+        } catch (e) {}
+        // start continuous loop (background runs even when not playing)
+        lastTime = performance.now();
+        requestAnimationFrame(loop);
+        updateHUD();
+      }
+
+      // wire interactions and menu
+      const menu = document.getElementById("menu");
+      const playBtn = document.getElementById("playBtn");
+      function showMenu() {
+        menu.style.display = "flex";
+        menu.setAttribute("aria-hidden", "false");
+        running = false;
+        // hide HP HUD when in main menu
+        hpHud.style.display = "none";
+      }
+      function hideMenu() {
+        menu.style.display = "none";
+        menu.setAttribute("aria-hidden", "true");
+        // HP will be shown when gameplay starts (resetGame shows it)
+      }
+
+      playBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        hideMenu();
+        resetGame();
+      });
+
+      window.addEventListener("keydown", (e) => {
+        if ((e.key === "Enter" || e.key === " ") && menu.style.display !== "none") {
+          e.preventDefault();
+          hideMenu();
+          resetGame();
+        }
+      });
+
+      canvas.addEventListener("click", (e) => {
+        throwKnife();
+      });
+      canvas.addEventListener(
+        "touchstart",
+        (e) => {
+          e.preventDefault();
+          throwKnife();
+        },
+        { passive: false },
+      );
+
+      window.addEventListener("resize", () => {
+        resize();
+      });
+
+      (function setupSDKListeners() {
+        const sdk = getSDK();
+        if (sdk?.onPlayAgain) {
+          sdk.onPlayAgain(() => {
+            hideMenu();
+            resetGame();
+          });
+        } else {
+          window.onmessage = (e) => {
+            if (e.data?.type === "play_again") {
+              hideMenu();
+              resetGame();
+            }
+          };
+        }
+
+        if (sdk?.onToggleMute) {
+          sdk.onToggleMute(({ isMuted: m }) => {
+            isMuted = !!m;
+            Object.values(sounds).forEach((v) => {
+              if (Array.isArray(v)) {
+                v.forEach((p) => {
+                  if (p && typeof p.setVolume === "function") p.setVolume(isMuted ? 0 : 1);
+                  else if (p && p.play) p.muted = isMuted;
+                });
+              } else {
+                if (v && typeof v.setVolume === "function") v.setVolume(isMuted ? 0 : 1);
+                else if (v && v.play) v.muted = isMuted;
+              }
+            });
+          });
+        }
+
+        if (sdk?.onGameStateUpdated) {
+          sdk.onGameStateUpdated((state) => {
+            const nextHighScore = state && typeof state.gameState?.highScore === "number" ? state.gameState.highScore : 0;
+            highScore = Math.max(highScore, nextHighScore || 0);
+            updateHUD();
+          });
+        }
+      })();
+
+      // initial setup
+      // ensure HP hidden initially (main menu visible)
+      hpHud.style.display = "none";
+      // initialize player knife alpha so it fades in when gameplay starts
+      playerKnifeAlpha = 0;
+      playerKnifeFadeTimer = 999;
+      init();
+      showMenu();
+    </script>
+  </body>
+</html>
