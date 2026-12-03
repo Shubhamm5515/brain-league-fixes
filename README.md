@@ -9,6 +9,7 @@ Fixed games for Brain League review. Each folder contains the edited game files.
 | twin-sparks | Fixed | Frame-rate independent rotation/scoring, progressive difficulty, gap checking |
 | bamboo-bridges | Fixed | Progressive difficulty (narrower platforms, wider gaps), combo streak bonus, moving platforms after 25 |
 | sprout-stack | Fixed | Frame-rate independent movement, random side/speed per block, perfect-drop snap + streak bonus + width restore, speed boost at milestones |
+| willow-archery | Fixed | Frame-rate independent arrow physics, progressive difficulty (faster spawns + bird speed), SDK start signal |
 
 ## Structure
 

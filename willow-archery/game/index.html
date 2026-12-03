@@ -1,0 +1,1769 @@
+<!doctype html><script>(function() {
+  if (window.__atomicRuntimeNetworkGuardInstalled) return;
+  window.__atomicRuntimeNetworkGuardInstalled = true;
+
+  // Older SDK bundles accept any window message. A sibling game can hold a
+  // WindowProxy even though the browser forbids reading its DOM. Filter real
+  // cross-window messages before those SDK listeners run; only this game's
+  // parent may supply host events. Keep self-posted library messages working.
+  // Native WebViews are top-level and inject their own source-less messages.
+  if (window.top !== window && typeof window.addEventListener === 'function') {
+    window.addEventListener('message', function(event) {
+      if (event.source && event.source !== window.parent && event.source !== window) {
+        event.stopImmediatePropagation();
+      }
+    }, true);
+  }
+
+  const allowExternalHosts = false;
+
+  const esmShUnscopedPackages = ["phaser","three","pixi","pixijs","playcanvas","cannon-es","cannon","crashcat"];
+  const esmShScopedPrefixes = ["@babylonjs/"];
+
+  const allowedHostPatterns = [
+    /(^|\.)vercel-storage\.com$/i,
+    /(^|\.)vercel\.storage$/i,
+    /^cdn\.jsdelivr\.net$/i,
+    /^cdn\.babylonjs\.com$/i,
+    /^esm\.sh$/i,
+    /^raw\.githack\.com$/i,
+    /^cdn\.statically\.io$/i,
+    /^cdnjs\.cloudflare\.com$/i,
+    /^fonts\.googleapis\.com$/i,
+    /^fonts\.gstatic\.com$/i,
+  ];
+
+  function isAllowedDictionaryPath(pathname) {
+    return /(?:words?[_-]?alpha|wordlist|dictionary|enable1|word\s*list).*\.txt$/i.test(pathname);
+  }
+
+  function isAllowedJsdelivrPath(pathname) {
+    if (new RegExp("^\\/npm\\/(?:phaser(?:@|\\/|$)|three(?:@|\\/|$)|pixi(?:js)?(?:@|\\/|$)|@babylonjs\\/|playcanvas(?:@|\\/|$)|cannon-es(?:@|\\/|$)|cannon(?:@|\\/|$)|crashcat(?:@|\\/|$))", 'i').test(pathname)) {
+      return true;
+    }
+
+    if (/^\/gh\//i.test(pathname)) {
+      return isAllowedDictionaryPath(pathname);
+    }
+
+    return false;
+  }
+
+  function isAllowedBabylonjsCdnPath(pathname) {
+    if (pathname.includes('..')) return false;
+    return new RegExp("^\\/(?:babylon(?:[-\\d.]+)?(?:\\.(?:max|min|lite))?\\.js|loaders\\/babylonjs\\.loaders(?:\\.min)?\\.js|(?:gui|materialsLibrary|serializers|postProcessLibrary|proceduralTexturesLibrary)\\/[^/?#]+\\.js)$", 'i').test(pathname);
+  }
+
+  function isAllowedEsmShPath(pathname) {
+    if (pathname.includes('..')) return false;
+
+    const scoped = pathname.match(/^\/(@[^/@]+)\/([^/@]+)(?:@([^/?#]+))?(?:\/(.*))?$/);
+    const pkg = scoped
+      ? (scoped[1] + '/' + scoped[2]).toLowerCase()
+      : (pathname.match(/^\/([^/@]+)(?:@([^/?#]+))?(?:\/(.*))?$/) || [])[1]?.trim().toLowerCase();
+
+    if (!pkg) return false;
+    if (esmShUnscopedPackages.indexOf(pkg) !== -1) return true;
+    return esmShScopedPrefixes.some(function(prefix) { return pkg.indexOf(prefix) === 0; });
+  }
+
+  function resolveUrl(target) {
+    try {
+      return new URL(String(target), document.baseURI || window.location.href);
+    } catch (_error) {
+      return null;
+    }
+  }
+
+  function isAllowedTarget(target) {
+    const raw = String(target || '').trim();
+    if (!raw) return true;
+    if (raw.startsWith('data:') || raw.startsWith('blob:')) return true;
+
+    const resolved = resolveUrl(raw);
+    if (!resolved) return false;
+
+
+    // Everything below is the CDN allowlist, which is what a signalling socket
+    // trips. A desktop-only game is past it.
+    if (allowExternalHosts) return true;
+
+    if (resolved.origin === window.location.origin) return true;
+    if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') return false;
+    if (!allowedHostPatterns.some((pattern) => pattern.test(resolved.hostname))) return false;
+
+    if (resolved.hostname === 'cdn.jsdelivr.net') {
+      return isAllowedJsdelivrPath(resolved.pathname);
+    }
+
+    if (resolved.hostname === 'cdn.babylonjs.com') {
+      return isAllowedBabylonjsCdnPath(resolved.pathname);
+    }
+
+    if (resolved.hostname === 'esm.sh') {
+      return isAllowedEsmShPath(resolved.pathname);
+    }
+
+    if (resolved.hostname === 'raw.githack.com' || resolved.hostname === 'cdn.statically.io') {
+      return isAllowedDictionaryPath(resolved.pathname);
+    }
+
+    if (resolved.hostname === 'cdnjs.cloudflare.com') {
+      return /^\/ajax\/libs\//i.test(resolved.pathname);
+    }
+
+    return true;
+  }
+
+  function blockedError(kind, target) {
+    const message = '[AtomicSecurity] Blocked ' + kind + ' request to ' + target;
+    try {
+      console.warn(message);
+    } catch (_error) {}
+    return new Error(message);
+  }
+
+  const originalFetch = window.fetch;
+  if (typeof originalFetch === 'function') {
+    window.fetch = function(input) {
+      const target =
+        typeof input === 'string'
+          ? input
+          : input && typeof input.url === 'string'
+            ? input.url
+            : String(input || '');
+
+      if (!isAllowedTarget(target)) {
+        return Promise.reject(blockedError('fetch', target));
+      }
+
+      return originalFetch.apply(this, arguments);
+    };
+  }
+
+  if (window.XMLHttpRequest && window.XMLHttpRequest.prototype) {
+    const originalOpen = window.XMLHttpRequest.prototype.open;
+    window.XMLHttpRequest.prototype.open = function(method, url) {
+      if (!isAllowedTarget(url)) {
+        throw blockedError('XMLHttpRequest', url);
+      }
+      return originalOpen.apply(this, arguments);
+    };
+  }
+
+  if (navigator && typeof navigator.sendBeacon === 'function') {
+    const originalSendBeacon = navigator.sendBeacon.bind(navigator);
+    navigator.sendBeacon = function(url, data) {
+      if (!isAllowedTarget(url)) {
+        blockedError('sendBeacon', url);
+        return false;
+      }
+      return originalSendBeacon(url, data);
+    };
+  }
+
+  if (window.WebSocket) {
+    const OriginalWebSocket = window.WebSocket;
+    window.WebSocket = function(url, protocols) {
+      if (!isAllowedTarget(url)) {
+        throw blockedError('WebSocket', url);
+      }
+      return protocols === undefined ? new OriginalWebSocket(url) : new OriginalWebSocket(url, protocols);
+    };
+    window.WebSocket.prototype = OriginalWebSocket.prototype;
+    window.WebSocket.CONNECTING = OriginalWebSocket.CONNECTING;
+    window.WebSocket.OPEN = OriginalWebSocket.OPEN;
+    window.WebSocket.CLOSING = OriginalWebSocket.CLOSING;
+    window.WebSocket.CLOSED = OriginalWebSocket.CLOSED;
+  }
+
+  if (window.EventSource) {
+    const OriginalEventSource = window.EventSource;
+    window.EventSource = function(url, config) {
+      if (!isAllowedTarget(url)) {
+        throw blockedError('EventSource', url);
+      }
+      return config === undefined ? new OriginalEventSource(url) : new OriginalEventSource(url, config);
+    };
+    window.EventSource.prototype = OriginalEventSource.prototype;
+  }
+})();</script><script>window.PLAYROOM_SKIN={"name": "Willow Archery", "aliases": ["Bird Hunter", "Bird Hunter"], "backdrop": true, "material": "panels", "lightUI": true, "pattern": "reeds", "slug": "bird-hunter", "palette": ["#1d3932", "#4e745b", "#d59560", "#d5c47e", "#e8ecda"]};</script><script>/* Rendering only: decorative materials, painted backdrops, and display titles. */
+(()=>{
+'use strict';const cfg=window.PLAYROOM_SKIN,images={},native={};if(!cfg)return;
+for(const [key,path] of Object.entries({dark:'scene-dark.svg',light:'scene-light.svg',hero:'hero.png'})){const im=new Image();im.src='assets/'+path;images[key]=im}
+const esc=s=>s.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+const aliases=[...new Set(cfg.aliases)].filter(s=>s&&s.length>3&&!/^\d+$/.test(s));
+function rename(value){if(typeof value!=='string'||value.toLowerCase().includes(cfg.name.toLowerCase()))return value;for(const old of aliases){const re=new RegExp(esc(old),'gi');if(re.test(value))return value.replace(re,cfg.name)}const normalized=value.toLowerCase().replace(/[^a-z0-9]/g,'');if(aliases.some(old=>normalized===old.toLowerCase().replace(/[^a-z0-9]/g,'')))return cfg.name;return value}
+function luminance(c){if(typeof c!=='string')return .1;let m=c.match(/^#([0-9a-f]{6})$/i);if(m)return parseInt(m[1].slice(0,2),16)*.00083+parseInt(m[1].slice(2,4),16)*.0028+parseInt(m[1].slice(4),16)*.00028;let rgb=c.match(/rgba?\(([^)]+)\)/);if(rgb){const x=rgb[1].split(',').map(Number);return (x[0]*.2126+x[1]*.7152+x[2]*.0722)/255}return c==='white'?1:0}
+const proto=CanvasRenderingContext2D.prototype;for(const k of ['fillRect','fillText','strokeText','drawImage'])native[k]=proto[k];
+proto.fillRect=function(x,y,w,h){native.fillRect.apply(this,arguments);const canvas=this.canvas;
+ if(['piano-dash-4x','piano-rush-4','pingpong'].includes(cfg.slug)&&canvas.isConnected&&w>8&&h>20&&w<canvas.width*.6&&h<canvas.height*.7){this.save();this.strokeStyle=cfg.palette[3];this.lineWidth=2;this.strokeRect(x+3,y+3,Math.max(1,w-6),Math.max(1,h-6));if(w>35){this.fillStyle=cfg.palette[4];this.globalAlpha=.25;native.fillRect.call(this,x+8,y+8,Math.max(1,w-16),4)}this.restore();}
+
+ if(false&&cfg.backdrop!==false&&canvas.isConnected&&canvas.width>200&&canvas.height>280&&Math.abs(w)>=canvas.width*.94&&Math.abs(h)>=canvas.height*.94&&x<=1&&y<=1&&this.globalAlpha>.98&&!(typeof this.fillStyle==='string'&&/rgba\([^)]*,\s*0\./.test(this.fillStyle))){
+  const im=images[(typeof this.fillStyle!=='string'?cfg.lightUI:luminance(this.fillStyle)>.6)?'light':'dark'];if(im.complete&&im.naturalWidth){this.save();this.globalAlpha=.48;native.drawImage.call(this,im,x,y,w,h);this.restore()}
+ }
+};
+for(const k of ['fillText','strokeText'])proto[k]=function(value,x,y,max){const renamed=rename(value);if(renamed!==value){const old=this.font;const width=this.measureText(renamed).width;const available=max||this.canvas.width*.9;if(width>available)this.font=this.font.replace(/([\d.]+)px/,(m,n)=>(Number(n)*available/width)+'px');const result=max===undefined?native[k].call(this,renamed,x,y):native[k].call(this,renamed,x,y,max);this.font=old;return result}return native[k].apply(this,arguments)};
+let material;const textureCache=new WeakMap();
+window.PlayroomSkin={
+ images,
+ texture(Ctor){if(textureCache.has(Ctor))return textureCache.get(Ctor);const value=new Ctor(this.material());value.needsUpdate=true;textureCache.set(Ctor,value);return value},
+ paint(ctx,x,y,w,h,kind='hero'){const im=images[kind];if(im?.complete&&im.naturalWidth){ctx.save();native.drawImage.call(ctx,im,x,y,w,h);ctx.restore()}},
+ material(){if(material)return material;material=document.createElement('canvas');material.width=128;material.height=128;const c=material.getContext('2d');c.fillStyle='#ffffff';native.fillRect.call(c,0,0,128,128);c.strokeStyle='#d5d5d5';c.lineWidth=2;
+if(cfg.material==='windows'){for(let y=8;y<128;y+=40)for(let x=9;x<128;x+=32){c.fillStyle='#c3c3c3';native.fillRect.call(c,x,y,20,27);c.fillStyle='#efefef';native.fillRect.call(c,x+2,y+2,16,8)}}
+else if(cfg.material==='grain'){for(let y=6;y<128;y+=11){c.beginPath();c.moveTo(0,y);c.bezierCurveTo(35,y-7,65,y+8,128,y);c.stroke()}}
+else if(cfg.material==='ceramic'){for(let y=0;y<128;y+=32)for(let x=0;x<128;x+=32){c.strokeRect(x+2,y+2,28,28);c.fillStyle='#eeeeee';native.fillRect.call(c,x+5,y+5,22,3)}}
+else{c.strokeRect(4,4,120,120);c.strokeRect(12,12,104,104);c.fillStyle='#e2e2e2';native.fillRect.call(c,54,0,20,128)}return material},
+};
+let pending=false;
+function refresh(){pending=false;const walk=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT,{acceptNode(n){return n.parentElement&&!n.parentElement.closest('script,style,code,pre,input,textarea')?NodeFilter.FILTER_ACCEPT:NodeFilter.FILTER_REJECT}});let n;while(n=walk.nextNode()){const next=rename(n.nodeValue);if(next!==n.nodeValue)n.nodeValue=next}}
+function ready(){document.title=cfg.name;refresh();new MutationObserver(()=>{if(!pending){pending=true;requestAnimationFrame(refresh)}}).observe(document.body,{subtree:true,childList:true,characterData:true});}
+if(document.readyState==='loading')addEventListener('DOMContentLoaded',ready,{once:true});else ready();
+})();
+</script>
+
+<html lang="en">
+  <head>
+<script src="../runtime/guest.js" data-game-id="5090-willow-archery" data-ready="load"></script>
+<script>window.postMessage({__atomicBridge:true,type:'start'},location.origin);</script>
+    <meta charset="UTF-8" />
+    <title>Willow Archery</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link href="https://fonts.googleapis.com/css2?family=Bangers&display=swap" rel="stylesheet" />
+    <style>
+      /* HIDE START SCREEN IMMEDIATELY */
+      #startOverlay, #start-screen, #start, .start-screen, .landing, .landing-screen, .start-overlay,
+      #startScreen, #homeScreen, .menu-overlay, [data-screen="start"], .home-screen,
+      #landing, .landing, #landingScreen, .start, .start-overlay, .overlay.start,
+      [aria-label*="start" i], [aria-label*="menu" i], .game-start, .title-screen {
+        display: none !important;
+        visibility: hidden !important;
+        opacity: 0 !important;
+        pointer-events: none !important;
+      }
+      body {
+        margin: 0;
+        padding: 0;
+        background: #2bc0e7;
+        overflow: hidden;
+        font-family: sans-serif;
+      }
+      #game-container {
+        position: relative;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+      }
+      canvas {
+        background: #2bc0e7;
+        border: 1px solid #d0d3c5;
+        display: block;
+        touch-action: none;
+      }
+
+      #ui-bar {
+        position: absolute;
+        top: 50px;
+        left: 0;
+        width: 100%;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        padding: 0 65px;
+        box-sizing: border-box;
+        pointer-events: none;
+        z-index: 1;
+        opacity: 0;
+      }
+
+      #score,
+      #multiplier {
+        font-family: "Bangers", sans-serif;
+        font-size: 40px;
+        color: red;
+        -webkit-text-stroke: 2px black;
+        text-shadow: 2px 2px 4px rgba(0, 0, 0, 0.5);
+        opacity: 0.9;
+      }
+
+      #timer {
+        position: absolute;
+        left: 50%;
+        transform: translateX(-50%);
+        font-family: "Bangers", sans-serif;
+        font-size: 40px;
+        color: red;
+        -webkit-text-stroke: 2px black;
+        text-shadow: 2px 2px 4px rgba(0, 0, 0, 0.5);
+        opacity: 0.9;
+      }
+
+      /* Multiplier special states */
+      #multiplier.multiplier-base {
+        color: black;
+      }
+
+      #multiplier.multiplier-heron {
+        color: gold;
+        -webkit-text-stroke: 2px black;
+      }
+
+      /* Pulse on hit */
+      .pulse {
+        animation: pulse 0.3s ease;
+      }
+
+      @keyframes pulse {
+        0% {
+          transform: scale(1);
+        }
+        50% {
+          transform: scale(1.3);
+        }
+        100% {
+          transform: scale(1);
+        }
+      }
+
+      /* Shake on reset */
+      .shake {
+        animation: shake 0.3s ease;
+      }
+
+      @keyframes shake {
+        0% {
+          transform: translateX(0);
+        }
+        25% {
+          transform: translateX(-4px);
+        }
+        50% {
+          transform: translateX(4px);
+        }
+        75% {
+          transform: translateX(-4px);
+        }
+        100% {
+          transform: translateX(0);
+        }
+      }
+    </style>
+    <!-- Atomic SDK script loaded from jsdelivr as requested -->
+    
+  <style id="playroom-art-style">:root{--playroom-ink:#1d3932;--playroom-accent:#d59560;--playroom-gold:#d5c47e}body{background-image:url('assets/scene-light.svg');background-size:cover;background-position:center}button{border-radius:16px}button:focus-visible{outline:3px solid #d5c47e;outline-offset:3px}#startScreen,#start-screen,#homeScreen,#home-screen,#mainMenu,#menu-screen,#menuScreen{background-image:linear-gradient(#e8ecdaaa,#e8ecdadd),url('assets/scene-light.svg');background-size:cover;background-position:center}</style><script>/* Explicit artwork calls from each game's real draw functions; no interception. */
+(()=>{const images={};for(const name of []){const im=new Image();im.src='assets/v4-'+name;images[name.replace(/\.svg$/,'')]=im;}
+const textures=new WeakMap();window.NewArt={images,texture(Ctor,key="material"){let cache=textures.get(Ctor);if(!cache){cache={};textures.set(Ctor,cache)}if(cache[key])return cache[key];const canvas=document.createElement("canvas");canvas.width=canvas.height=256;const c=canvas.getContext("2d");c.fillStyle="#fff";c.fillRect(0,0,256,256);const t=new Ctor(canvas),im=images[key];const draw=()=>{c.drawImage(im,0,0,256,256);t.needsUpdate=true};if(im?.complete&&im.naturalWidth)draw();else im?.addEventListener("load",draw,{once:true});cache[key]=t;return t;},phaser(scene,w,h){const im=images.scene;const draw=()=>{if(!scene.sys||!scene.sys.displayList)return;if(!scene.textures.exists("v4-scene"))scene.textures.addImage("v4-scene",im);scene.add.image(w/2,h/2,"v4-scene").setDisplaySize(w,h).setDepth(-900)};if(im?.complete&&im.naturalWidth)draw();else im?.addEventListener("load",draw,{once:true});},image(c,key,x,y,w,h){const im=images[key];if(im?.complete&&im.naturalWidth)c.drawImage(im,x,y,w,h)},bg(c,w,h){c.save();c.globalAlpha=1;const im=images.scene;if(im?.complete&&im.naturalWidth){const scale=Math.max(w/im.naturalWidth,h/im.naturalHeight),sw=w/scale,sh=h/scale;c.drawImage(im,(im.naturalWidth-sw)/2,(im.naturalHeight-sh)/2,sw,sh,0,0,w,h)}c.restore()}};})();
+</script><style id="revision-5-design">#game-container{width:100vw!important;height:100dvh!important}#gameCanvas{width:100%!important;height:100%!important;border:0!important}#score,#timer,#time,#combo,.hud{color:#fff2c9!important;text-shadow:0 2px 3px #163c50!important}body{background:#245365!important}</style><script>(()=>{const images={};for(const k of ["scene"]){const im=new Image();im.src='assets/r5-'+k+'.svg';images[k]=im;}window.R5={images,image(c,k,x,y,w,h){const im=images[k];if(im?.complete&&im.naturalWidth)c.drawImage(im,x,y,w,h)},bg(c,w,h){const im=images.scene;if(im?.complete&&im.naturalWidth)c.drawImage(im,0,0,w,h)}};})();</script><style id="atomic-viewport-fit">html,body,#game-container{width:100%;height:100%;margin:0}#gameCanvas{width:100%;height:100%;border:0;object-fit:contain}</style></head>
+  <body>
+    <div id="game-container">
+      <canvas id="gameCanvas" width="500" height="1000"></canvas>
+      <div id="ui"></div>
+    </div>
+
+    <div id="ui-bar">
+      <div id="score">0</div>
+      <div id="timer">60</div>
+      <div id="multiplier">1x</div>
+    </div>
+
+    <div
+      id="startOverlay"
+      style="
+        position: absolute;
+        top: 0;
+        left: 0;
+        width: 100%;
+        height: 100%;
+        background: url(&quot;assets/v4-asset-00.png)
+          center/contain no-repeat;
+        background-color: #040807;
+        display: flex;
+        justify-content: center;
+        align-items: flex-end;
+        z-index: 10;
+      "
+    >
+      <button
+        id="startButton"
+        style="
+          position: absolute;
+          bottom: 100px; /* distance from top of overlay */
+          background: rgba(0, 0, 0, 0.6);
+          color: white;
+          border: 2px solid white;
+          padding: 10px 20px;
+          font-size: 18px;
+          border-radius: 4px;
+          cursor: pointer;
+        "
+      >
+        Start Game
+      </button>
+    </div>
+
+    <script>
+      const startOverlay = document.getElementById("startOverlay");
+      const startButton = document.getElementById("startButton");
+
+      if (startButton) {
+        startButton.addEventListener("click", () => {
+          startOverlay.style.display = "none";
+          document.getElementById("ui-bar").style.opacity = 1;
+          initGame();
+          gameReady();
+          [fireSound].forEach((aud) => {
+            const origVol = aud.volume;
+            aud.volume = 0.0001;
+            aud.currentTime = 0;
+            aud
+              .play()
+              .then(() => {
+                aud.pause();
+                aud.volume = origVol;
+              })
+              .catch(() => {
+                aud.volume = origVol;
+              });
+          });
+        });
+      }
+
+      // ---------------------------
+      // Atomic SDK integrations
+      // ---------------------------
+      // When the game is fully loaded and ready, signal readiness.
+      function gameReady() {
+        window.AtomicGuestSDK.singlePlayer.actions.ready();
+      }
+
+      // Signal game over with the current score.
+      function reportGameOver(finalScore) {
+        window.AtomicGuestSDK.singlePlayer.actions.gameOver({ score: finalScore });
+      }
+
+      // Provide haptic feedback on important game events.
+      function triggerHaptic() {
+        window.AtomicGuestSDK.singlePlayer.actions.hapticFeedback();
+      }
+
+      // Listen for "play_again" event and restart the game.
+      window.AtomicGuestSDK.onPlayAgain(() => {
+        initGame();
+      });
+
+      let isMuted = false;
+
+      // Listen for "toggle_mute" event to handle audio muting.
+      window.AtomicGuestSDK.onToggleMute((data) => {
+        setMuted(data.isMuted);
+      });
+
+      function setMuted(muted) {
+        isMuted = muted;
+
+        // Mute/unmute all your Audio elements
+        [fireSound /*, bgMusic? */].forEach((a) => {
+          a.muted = muted;
+        });
+      }
+
+      const muteButton = document.getElementById("audioToggle");
+
+      // ---------------------------
+      // End Atomic SDK integrations
+      // ---------------------------
+
+      const canvas = document.getElementById("gameCanvas");
+      canvas.height = Math.round(window.innerWidth > 0 ? 500 * window.innerHeight / window.innerWidth : 1000);
+      const ctx = canvas.getContext("2d");
+      // --- Offscreen Canvas for Background Caching ---
+      const offscreenCanvas = document.createElement("canvas");
+      // --- World Dimensions ---
+      const world = {
+        xMin: 0,
+        xMax: 1000,
+        yHeight: 2120,
+      };
+
+      // AFTER you set world.xMax and world.yHeight:
+      offscreenCanvas.width = world.xMax; // 1000
+      offscreenCanvas.height = world.yHeight; // 3200
+
+      const offCtx = offscreenCanvas.getContext("2d");
+
+      // ===== Camera Setup =====
+      let cameraX = 300;
+      let cameraY = 1380;
+
+      // --- Image Loading Setup ---
+      const totalImages = 14;
+      let imagesLoaded = 0;
+      function imageLoaded() {
+        imagesLoaded++;
+        if (imagesLoaded === totalImages) init();
+      }
+
+      // scales must be declared before any onload uses them
+      const bowScale = 0.35;
+      const arrowScale = 0.35;
+      let arrowOffsetY = 0;
+      let multiplier = 1;
+      let birdsHit = 0;
+
+      // WORLD‐COORDINATE VERTICAL BANDS
+      const BIRD_SPAWN_MIN_Y = 1400;
+      const BIRD_SPAWN_MAX_Y = 1750;
+
+      // --- Image Assets ---
+      // Ground
+      const groundImage = new Image();
+      groundImage.onload = imageLoaded;
+      groundImage.src =
+        "assets/v4-asset-01.png";
+
+      // Clouds
+      const cloudImageUrls = [
+        "assets/v4-asset-02.png",
+        "assets/v4-asset-03.png",
+        "assets/v4-asset-04.png",
+      ];
+      const cloudImages = cloudImageUrls.map((url) => {
+        const img = new Image();
+        img.onload = imageLoaded;
+        img.src = url;
+        return img;
+      });
+
+      // Bow
+      const bowImage = new Image();
+      bowImage.onload = imageLoaded;
+      bowImage.src =
+        "assets/v4-asset-05.png";
+
+      // Arrow
+      const arrowImage = new Image();
+      arrowImage.onload = () => {
+        // once we know its height we can compute the vertical offset
+        arrowOffsetY = -(arrowImage.height * arrowScale) / 2;
+        imageLoaded();
+      };
+      arrowImage.src =
+        "assets/v4-asset-06.png";
+
+      const heronImageRight = new Image();
+      heronImageRight.src =
+        "assets/r5-asset-07.png";
+
+      const heronImageLeft = new Image();
+      heronImageLeft.src =
+        "assets/r5-asset-08.png";
+
+      const eagleImageRight = new Image();
+      eagleImageRight.src =
+        "assets/r5-asset-09.png";
+
+      const eagleImageLeft = new Image();
+      eagleImageLeft.src =
+        "assets/r5-asset-10.png";
+
+      heronImageRight.onload = imageLoaded;
+      heronImageLeft.onload = imageLoaded;
+      eagleImageRight.onload = imageLoaded;
+      eagleImageLeft.onload = imageLoaded;
+
+      //Goose Frames
+
+      const GOOSE_FRAME_COUNT = 13;
+      const GOOSE_LOOPS = 2;
+      const GOOSE_DEFAULT_FRAME = 1; // zero-based: the 2nd image in the row
+
+      let gooseFrameWidth, gooseFrameHeight;
+
+      const gooseSheetRight = new Image();
+      gooseSheetRight.src =
+        "assets/r5-asset-11.png";
+      gooseSheetRight.onload = () => {
+        // once loaded, figure out each frame’s width:
+        gooseFrameWidth = gooseSheetRight.naturalWidth / GOOSE_FRAME_COUNT;
+        gooseFrameHeight = gooseSheetRight.naturalHeight;
+        imageLoaded();
+      };
+
+      const gooseSheetLeft = new Image();
+      gooseSheetLeft.src =
+        "assets/r5-asset-12.png";
+      gooseSheetLeft.onload = () => {
+        // left sheet has same dimensions
+        gooseFrameHeight = gooseSheetLeft.naturalHeight;
+        imageLoaded();
+      };
+
+      // Staling Frames
+
+      const STARLING_FRAME_COUNT = 13;
+      const STARLING_LOOPS = 3;
+      const STARLING_DEFAULT_FRAME = 1; // zero-based: the 2nd image in the row
+
+      let starlingFrameWidth, starlingFrameHeight;
+
+      const starlingSheetRight = new Image();
+      starlingSheetRight.src =
+        "assets/r5-asset-13.png";
+      starlingSheetRight.onload = () => {
+        // once loaded, figure out each frame’s width:
+        starlingFrameWidth = starlingSheetRight.naturalWidth / STARLING_FRAME_COUNT;
+        starlingFrameHeight = starlingSheetRight.naturalHeight;
+        imageLoaded();
+      };
+
+      const starlingSheetLeft = new Image();
+      starlingSheetLeft.src =
+        "assets/r5-asset-14.png";
+      starlingSheetLeft.onload = () => {
+        // left sheet has same dimensions
+        starlingFrameHeight = starlingSheetLeft.naturalHeight;
+        imageLoaded();
+      };
+
+      // ===== Audio Effects =====
+      const fireSound = new Audio(
+        "https://lqy3lriiybxcejon.public.blob.vercel-storage.com/caw1ZGuThLLp/Arrow%20Firing-ODtXFPazcPWl5oriCVHdJBYZl4xnes.wav?99KY",
+      );
+
+      fireSound.volume = 0.5;
+
+      // ensure they preload
+      [fireSound].forEach((a) => (a.preload = "auto"));
+
+      // Where to tile the ground
+      const tileDesiredHeight = 200;
+
+      // Arrays for background elements
+      let clouds = [];
+
+      // ===== Bow Spawn Function =====
+      function spawnBow() {
+        return {
+          x: 500, // Bow's starting x position
+          y: 1880, // Bow's starting y position
+          angle: 0, // Initial angle
+          scale: bowScale,
+        };
+      }
+
+      // Global bow variable
+      let currentBow;
+
+      // --- Initialization & Background Caching ---
+      function init() {
+        // 1) Decide how many clouds
+        const cloudCount = Math.floor(Math.random() * 3) + 2;
+
+        // 2) Your spawn bounds
+        const spawnXMin = 250;
+        const spawnXMax = 750;
+        const spawnYMin = BIRD_SPAWN_MIN_Y;
+        const spawnYMax = BIRD_SPAWN_MAX_Y;
+
+        // 3) Minimum distance (in pixels) you want between cloud centers
+        const minSpacing = 100;
+
+        // 4) Build clouds array without overlap
+        clouds = [];
+        for (let i = 0; i < cloudCount; i++) {
+          let x, y, type;
+          let tries = 0;
+
+          do {
+            x = spawnXMin + Math.random() * (spawnXMax - spawnXMin);
+            y = spawnYMin + Math.random() * (spawnYMax - spawnYMin);
+            type = Math.floor(Math.random() * cloudImages.length);
+            tries++;
+            // keep looping until we find a spot at least minSpacing from existing clouds
+          } while (
+            tries < 20 &&
+            clouds.some((c) => {
+              const dx = c.x - x;
+              const dy = c.y - y;
+              return Math.hypot(dx, dy) < minSpacing;
+            })
+          );
+
+          clouds.push({ x, y, type });
+        }
+
+        cacheBackground();
+
+        // Spawn the bow.
+        currentBow = spawnBow();
+
+        // Attach pointer event listeners.
+        canvas.addEventListener("mousedown", onPointerDown);
+        canvas.addEventListener("mousemove", onPointerMove);
+        canvas.addEventListener("mouseup", onPointerUp);
+        canvas.addEventListener("touchstart", onPointerDown, { passive: false });
+        canvas.addEventListener("touchmove", onPointerMove, { passive: false });
+        canvas.addEventListener("touchend", onPointerUp, { passive: false });
+      }
+
+      function cacheBackground() {
+        offCtx.fillStyle = "#2bc0e7";
+        offCtx.fillRect(0, 0, offscreenCanvas.width, offscreenCanvas.height);
+
+        clouds.forEach((cloud) => {
+          const img = cloudImages[cloud.type];
+          offCtx.drawImage(img, cloud.x, cloud.y);
+        });
+
+        const scale = tileDesiredHeight / groundImage.height;
+        const tileWidth = groundImage.width * scale;
+
+        for (let worldX = world.xMin; worldX < world.xMax; worldX += tileWidth) {
+          const canvasX = Math.round(worldX - world.xMin);
+          const canvasY = Math.round(world.yHeight - tileDesiredHeight);
+
+          offCtx.drawImage(
+            groundImage,
+            0,
+            0,
+            groundImage.width,
+            groundImage.height,
+            canvasX,
+            canvasY,
+            Math.round(tileWidth),
+            Math.round(tileDesiredHeight),
+          );
+        }
+      }
+
+      // ===== Game State =====
+      let gameState = "playing";
+      let score = 0;
+      let globalPointerPos = { x: 0, y: 0 };
+
+      // ===== Timer Constants =====
+      let timeRemaining = 60;
+      let lastTimestamp = 0;
+
+      // ===== Physics Constants =====
+      const gravity = 0.1;
+      const maxDragDistance = 250;
+      let maxArrowSpeed = 21.5;
+
+      // ===== Ground =====
+      const groundY = 1945;
+
+      // ===== Arrow Variables =====
+      let currentArrow = null;
+      let flyingArrows = []; // arrows in flight
+      let deadArrows = []; // arrows that have landed/out‑of‑bounds
+
+      let arrowPauseTimestamp = null;
+      let isAiming = false;
+      let dragStart = { x: 0, y: 0 };
+      let aimCurrent = { x: 0, y: 0 };
+      let aimDistance = 0;
+      let aimAngle = 0;
+      let missInfo = null;
+      let totalArrowsShot = 0;
+      let totalHits = 0;
+
+      // 7 bird types: 5 regular + 2 power‑up
+      // 1) Add a weight to each type (higher = more common)
+      const birdTypes = [
+        {
+          name: "Goose",
+          point: 15,
+          speed: 90,
+          weight: 1,
+          spriteRight: gooseSheetRight,
+          spriteLeft: gooseSheetLeft,
+          scale: 0.25, // 60% of the image’s natural size
+          collisionLine: {
+            start: { x: -115, y: 45 }, // tail end, relative to center
+            end: { x: 120, y: 5 },
+          },
+        },
+        {
+          name: "Starling",
+          point: 20,
+          speed: 150,
+          weight: 0.5,
+          spriteRight: starlingSheetRight,
+          spriteLeft: starlingSheetLeft,
+          scale: 0.15,
+          collisionLine: {
+            start: { x: -125, y: 55 }, // tail end, relative to center
+            end: { x: 130, y: -30 },
+          },
+        },
+        {
+          name: "Eagle",
+          point: 100,
+          speed: 120,
+          weight: 0.1,
+          isPowerUp: true,
+          spriteRight: eagleImageRight,
+          spriteLeft: eagleImageLeft,
+          scale: 0.25,
+          collisionLine: {
+            start: { x: -100, y: 115 }, // tail end, relative to center
+            end: { x: 100, y: 60 },
+          },
+        },
+        {
+          name: "Heron",
+          point: 50,
+          speed: 200,
+          weight: 0.05,
+          isPowerUp: true,
+          spriteRight: heronImageRight,
+          spriteLeft: heronImageLeft,
+          scale: 0.25,
+          collisionLine: {
+            start: { x: -115, y: 80 }, // tail end, relative to center
+            end: { x: 100, y: 25 },
+          },
+        },
+      ];
+
+      let birds = [];
+      let birdSpawnInterval = 1000; // ms between spawns (adjust as you like)
+      let lastBirdSpawnTime = 0;
+
+      // ===== UI Elements =====
+      const uiDiv = document.getElementById("ui");
+      // restartButton is no longer needed due to SDK play_again functionality.
+
+      // Helper: Get pointer position in world coordinates.
+      function getPointerPos(e) {
+        const rect = canvas.getBoundingClientRect();
+        let px, py;
+        if (e.touches && e.touches.length > 0) {
+          px = e.touches[0].clientX - rect.left;
+          py = e.touches[0].clientY - rect.top;
+        } else {
+          px = e.clientX - rect.left;
+          py = e.clientY - rect.top;
+        }
+        const scaleX = canvas.width / rect.width;
+        const scaleY = canvas.height / rect.height;
+        return { x: px * scaleX + cameraX, y: py * scaleY + cameraY };
+      }
+
+      // simple distance fn
+      function dist(a, b) {
+        const dx = a.x - b.x,
+          dy = a.y - b.y;
+        return Math.hypot(dx, dy);
+      }
+
+      // point-to-segment distance
+      function pointToSegmentDistance(p, v, w) {
+        const l2 = (w.x - v.x) ** 2 + (w.y - v.y) ** 2;
+        if (l2 === 0) return dist(p, v);
+        let t = ((p.x - v.x) * (w.x - v.x) + (p.y - v.y) * (w.y - v.y)) / l2;
+        t = Math.max(0, Math.min(1, t));
+        return dist(p, {
+          x: v.x + t * (w.x - v.x),
+          y: v.y + t * (w.y - v.y),
+        });
+      }
+
+      // collect splatters
+      let bloodySplatters = [];
+
+      function handleBirdHit(arrow, bird, hitX, hitY) {
+        // mark the bird dead & attach
+        bird.isDead = true;
+        bird.deathTime = performance.now();
+        bird.attachedTo = arrow;
+        arrow.hasHitBird = true;
+        // freeze its orientation so it draws at the same angle
+        const slowdownFactor = 0.12; // tweak between 0.1 (very slow) and 0.3 (a bit faster)
+        arrow.vx *= slowdownFactor;
+        arrow.vy *= slowdownFactor;
+        arrow.frozenAngle = Math.atan2(arrow.vy, arrow.vx);
+        arrow.deathTime = bird.deathTime;
+        deadArrows.push(arrow);
+
+        // spawn 4–6 drops with gentler throw
+        const count = 3 + Math.floor(Math.random() * 2);
+        for (let i = 0; i < count; i++) {
+          const angle = Math.random() * Math.PI * 2;
+          const speed = 0.2 + Math.random() * 0.5; // slower: ~0.5–1.3 px/frame
+          bloodySplatters.push({
+            x: hitX,
+            y: hitY,
+            vx: Math.cos(angle) * speed,
+            vy: Math.sin(angle) * speed,
+            radius: 2 + Math.random() * 3,
+            alpha: 1,
+          });
+        }
+
+        // then your existing arrow-slowing & score logic…
+        if (!arrow.attachedBirds) {
+          arrow.attachedBirds = new Set();
+          arrow.offsets = [];
+        }
+        if (!arrow.attachedBirds.has(bird)) {
+          arrow.attachedBirds.add(bird);
+          arrow.offsets.push({
+            bird,
+            dx: arrow.x - bird.x,
+            dy: arrow.y - bird.y,
+          });
+        }
+
+        score += bird.point * multiplier;
+        score = Math.ceil(score);
+        // update multiplier
+        if (bird.type === "Heron") {
+          multiplier += 10;
+          isHeronBoost = true;
+        } else {
+          multiplier += 1;
+          isHeronBoost = false;
+        }
+        updateScoreDisplay();
+        updateMultiplierDisplay();
+        triggerMultiplierPulse();
+        birdsHit++;
+      }
+
+      // Spawn a new arrow at a fixed spawn point (near the archer's head).
+      function spawnNewArrow() {
+        missInfo = null;
+        return {
+          x: 500,
+          y: 1880,
+          vx: 0,
+          vy: 0,
+          active: false,
+          scored: false,
+          pendingAngle: 0,
+          // ← add these two lines
+          attachedBirds: new Set(),
+          offsets: [],
+        };
+      }
+
+      function pickBirdType() {
+        const totalWeight = birdTypes.reduce((sum, b) => sum + b.weight, 0);
+        let r = Math.random() * totalWeight;
+        for (const b of birdTypes) {
+          if (r < b.weight) return b;
+          r -= b.weight;
+        }
+        // Fallback (shouldn’t happen):
+        return birdTypes[0];
+      }
+
+      /**
+       * Returns world‐space coords of the bird's beak (tip) and tail.
+       * @param {object} b  A bird from your birds[] array.
+       */
+      function getBirdLine(b) {
+        const flip = b.dir < 0 ? -1 : +1;
+
+        return {
+          start: {
+            x: b.x + b.localLine.start.x * flip * b.scale,
+            y: b.y + b.localLine.start.y * b.scale,
+          },
+          end: {
+            x: b.x + b.localLine.end.x * flip * b.scale,
+            y: b.y + b.localLine.end.y * b.scale,
+          },
+        };
+      }
+
+      function spawnBird() {
+        const cfg = pickBirdType();
+        const fromLeft = Math.random() < 0.5;
+        const x = fromLeft ? 200 : 800;
+        const y = BIRD_SPAWN_MIN_Y + Math.random() * (BIRD_SPAWN_MAX_Y - BIRD_SPAWN_MIN_Y);
+
+        // choose the correct images for later drawing
+        const imgR = cfg.spriteRight;
+        const imgL = cfg.spriteLeft;
+
+        // natural image width (px) × our scale factor, then half it
+        const halfLength = (imgR.naturalWidth * cfg.scale) / 2;
+
+        birds.push({
+          type: cfg.name,
+          point: cfg.point,
+          isPowerUp: !!cfg.isPowerUp,
+          x,
+          y,
+          dir: fromLeft ? +1 : -1,
+          speed: cfg.speed * (1 + (60 - timeRemaining) * 0.01),
+          scale: cfg.scale,
+
+          // swoopiness fields
+          travelAngle: 0,
+          distSinceLastAngle: 0,
+
+          // collision helpers:
+          halfLength,
+          spriteRight: imgR,
+          spriteLeft: imgL,
+          localLine: cfg.collisionLine,
+
+          frameIndex: STARLING_DEFAULT_FRAME,
+          loopsRemaining: STARLING_LOOPS * STARLING_FRAME_COUNT,
+
+          isFlapping: false, // currently in a flap cycle?
+          flapTimer: 0, // how long until next flap?
+          flapFrameIndex: 0, // which frame of the cycle we’re on
+          flapDuration:
+            cfg.name === "Starling"
+              ? 0.5 // 0.75 s for 39 frames → ~0.019 s/frame
+              : 1.0, // 0.5 s for 26 frames → ~0.019 s/frame
+          flapInterval:
+            cfg.name === "Starling"
+              ? 1 + Math.random() * 0.25 // 0.5–1 s for starlings
+              : 2 + Math.random() * 2, // 2–4 s for everything else
+        });
+      }
+
+      // ===== Pointer Event Functions =====
+      function onPointerMove(e) {
+        if (gameState === "gameover") return;
+        const pos = getPointerPos(e);
+        globalPointerPos = pos;
+        if (arrowPauseTimestamp !== null) return;
+        if (isAiming) {
+          aimCurrent = pos;
+          updateAim();
+          if (currentBow) {
+            currentBow.angle = aimAngle + Math.PI;
+          }
+          if (currentArrow && !currentArrow.active && !currentArrow.scored) {
+            currentArrow.pendingAngle = aimAngle + Math.PI;
+          }
+        } else {
+          if (currentBow) {
+            const dx = pos.x - currentBow.x;
+            const dy = pos.y - currentBow.y;
+            currentBow.angle = Math.atan2(dy, dx);
+          }
+          if (currentArrow && !currentArrow.active && !currentArrow.scored) {
+            const dx = pos.x - currentArrow.x;
+            const dy = pos.y - currentArrow.y;
+            currentArrow.pendingAngle = Math.atan2(dy, dx);
+          }
+        }
+        e.preventDefault();
+      }
+
+      function onPointerDown(e) {
+        if (arrowPauseTimestamp !== null) return;
+        if (gameState !== "playing") return;
+        if (!currentArrow) {
+          currentArrow = spawnNewArrow();
+        }
+        if (currentArrow.active) return;
+        isAiming = true;
+        dragStart = getPointerPos(e);
+        aimCurrent = dragStart;
+        globalPointerPos = dragStart;
+        updateAim();
+        e.preventDefault();
+      }
+
+      function onPointerUp(e) {
+        if (arrowPauseTimestamp !== null) return;
+        if (!isAiming) return;
+        isAiming = false;
+        updateAim();
+        if (aimDistance > 10) {
+          fireArrow();
+        }
+        e.preventDefault();
+      }
+
+      function updateAim() {
+        if (!currentArrow) return;
+        const dx = aimCurrent.x - dragStart.x;
+        const dy = aimCurrent.y - dragStart.y;
+        aimDistance = Math.sqrt(dx * dx + dy * dy);
+        aimAngle = Math.atan2(dy, dx);
+        currentArrow.pendingAngle = aimAngle + Math.PI;
+
+        // --- NEW Pull-Back Logic ---
+        // 1) Figure out how far we are dragging in relation to the max.
+        const fraction = Math.min(aimDistance, maxDragDistance) / maxDragDistance;
+
+        // 2) Decide how many pixels of pull-back you want at maximum drag.
+        //    Try a small number (e.g., 30px) and adjust to taste.
+        const maxPullBackPx = 25;
+        const pullBack = fraction * maxPullBackPx;
+
+        // 3) The arrow should sit behind the bow (i.e., opposite the bow's angle).
+        //    Normally, bow.angle is aimAngle + Math.PI, but if you store it otherwise,
+        //    just ensure the arrow lines up behind the bow visually.
+        if (currentBow && !currentArrow.active) {
+          // We assume currentBow.angle is the direction the bow is facing,
+          // and that the arrow’s center should be behind it by 'pullBack'.
+          const bowAngle = currentBow.angle;
+
+          currentArrow.x = currentBow.x - pullBack * Math.cos(bowAngle);
+          currentArrow.y = currentBow.y - pullBack * Math.sin(bowAngle);
+        }
+      }
+
+      // Fire the arrow and trigger haptic feedback.
+      function fireArrow() {
+        if (!currentArrow) return;
+        totalArrowsShot++;
+        const power = Math.min(aimDistance, maxDragDistance);
+        const speed = (power / maxDragDistance) * maxArrowSpeed;
+        currentArrow.vx = speed * Math.cos(aimAngle + Math.PI);
+        currentArrow.vy = speed * Math.sin(aimAngle + Math.PI);
+        currentArrow.active = true;
+        flyingArrows.push(currentArrow);
+        fireSound.currentTime = 0;
+        fireSound.play();
+        triggerHaptic();
+        setTimeout(() => {
+          currentArrow = spawnNewArrow();
+        }, 100);
+      }
+
+      function finalizeArrowScore(arrow) {
+        // only process once
+        if (arrow.scored) return;
+
+        // TODO: implement bird‐hit scoring here
+
+        // mark as processed so update() will retire it
+        arrow.scored = true;
+      }
+
+      // A small helper to transform a local offset by the bow’s angle + scale, then add bow’s position.
+      function getWorldCoords(localX, localY, bow) {
+        // Rotate by bow.angle, then scale by bow.scale, then translate by bow.x, bow.y
+        const cosA = Math.cos(bow.angle);
+        const sinA = Math.sin(bow.angle);
+        // Apply rotation
+        let rx = localX * cosA - localY * sinA;
+        let ry = localX * sinA + localY * cosA;
+        // Apply scale
+        rx *= bow.scale;
+        ry *= bow.scale;
+        // Translate
+        rx += bow.x;
+        ry += bow.y;
+        return { x: rx, y: ry };
+      }
+
+      // ===== Arrow Physics and Collision =====
+      /**
+       * Advance one arrow’s physics, handle collisions, and mark it scored when it “dies.”
+       * @param {object} arrow  An arrow from your flyingArrows[] array.
+       */
+      function updateArrow(arrow, dt60) {
+        // 1) Only update while the arrow is active
+        if (!arrow.active) return;
+
+        // 2) Remember previous pos (in case you need interpolation later)
+        arrow.prevX = arrow.x;
+        arrow.prevY = arrow.y;
+
+        // 3) Apply gravity (frame-rate independent)
+        arrow.vy += gravity * dt60;
+
+        // 4) Move arrow (frame-rate independent)
+        arrow.x += arrow.vx * dt60;
+        arrow.y += arrow.vy * dt60;
+
+        if (arrow.x < cameraX || arrow.x > cameraX + canvas.width) {
+          if (!arrow.hasHitBird) {
+            triggerMultiplierReset();
+          }
+        }
+
+        // 5) SWEPT–COLLISION ALONG THE ARROW’S MOVEMENT VECTOR
+        //    (so you don’t miss fast arrows)
+        // 5) FIXED SWEEPED COLLISION VIA SUBDIVISION
+        if (arrow.x >= cameraX && arrow.x <= cameraX + canvas.width) {
+          const segStart = { x: arrow.prevX, y: arrow.prevY };
+          const segEnd = { x: arrow.x, y: arrow.y };
+          const dx = segEnd.x - segStart.x;
+          const dy = segEnd.y - segStart.y;
+
+          // decide how many sub‐steps (one every ~hitRadius px)
+          const hitRadius = 7;
+          const dist = Math.hypot(dx, dy);
+          const steps = Math.max(1, Math.ceil(dist / hitRadius));
+
+          for (let i = 1; i <= steps; i++) {
+            // interpolate point along this frame’s movement
+            const t = i / steps;
+            const ix = segStart.x + dx * t;
+            const iy = segStart.y + dy * t;
+            if (!arrow.hasHitBird) {
+              for (const b of birds) {
+                if (b.isDead) continue;
+                if (arrow.attachedBirds && arrow.attachedBirds.has(b)) continue;
+                const { start, end } = getBirdLine(b);
+
+                // point‐to‐segment test at this substep
+                if (pointToSegmentDistance({ x: ix, y: iy }, start, end) < hitRadius) {
+                  // use bird‐line midpoint for hit position
+                  const hitX = (start.x + end.x) / 2;
+                  const hitY = (start.y + end.y) / 2;
+                  handleBirdHit(arrow, b, hitX, hitY);
+                  i = steps + 1; // break outer loop
+                  break;
+                }
+              }
+            }
+          }
+        }
+
+        // 6) Ground collision
+        if (arrow.y >= groundY) {
+          // snap arrow to ground
+          arrow.y = groundY;
+
+          // rotate to its final resting angle
+          arrow.pendingAngle = Math.atan2(arrow.vy, arrow.vx);
+          if (!arrow.hasHitBird) {
+            triggerMultiplierReset();
+          }
+          // retire this arrow
+          arrow.active = false;
+          arrow.scored = true;
+          arrow.deathTime = performance.now();
+          return;
+        }
+
+        // 7) Out‑of‑bounds (left/right of world)
+        if (arrow.x < world.xMin || arrow.x > world.xMax) {
+          // final rotation
+          arrow.pendingAngle = Math.atan2(arrow.vy, arrow.vx);
+          if (!arrow.hasHitBird) {
+            triggerMultiplierReset();
+          }
+          arrow.active = false;
+          arrow.scored = true;
+          arrow.deathTime = performance.now();
+          return;
+        }
+      }
+      // ===== Camera Update =====
+      // ===== Fixed‐camera update =====
+      function updateCamera() {
+        // Always center on the bow’s spawn point
+        cameraX = 300;
+        cameraY = 1365;
+      }
+
+      // ===== Draw Functions for Bow, Arrow, and Target =====
+      function drawBow(ctx, x, y, angle, scale) {
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.rotate(angle);
+        ctx.scale(scale, scale);
+        ctx.drawImage(bowImage, -bowImage.width / 2, -bowImage.height / 2);
+        ctx.restore();
+      }
+
+      function drawBowStrings(ctx, bow, arrow) {
+        // --- 1) Compute bow tip positions ---
+        const TOP_TIP_LOCAL = { x: -33, y: -115 };
+        const BOTTOM_TIP_LOCAL = { x: -33, y: 115 };
+
+        const topTipWorld = getWorldCoords(TOP_TIP_LOCAL.x, TOP_TIP_LOCAL.y, bow);
+        const bottomTipWorld = getWorldCoords(BOTTOM_TIP_LOCAL.x, BOTTOM_TIP_LOCAL.y, bow);
+
+        let nockX, nockY;
+        if (!arrow.active) {
+          // While aiming: nock follows the arrow
+          const arrowAngle = arrow.pendingAngle || Math.atan2(arrow.vy, arrow.vx);
+          const nockOffset = 15;
+          nockX = arrow.x - nockOffset * Math.cos(arrowAngle);
+          nockY = arrow.y - nockOffset * Math.sin(arrowAngle);
+        } else {
+          // Once fired: nock returns to bow handle
+          // Pick a local “handle” point on the bow (e.g. slightly left of center)
+          const HANDLE_LOCAL = { x: -10, y: 0 };
+          const handleWorld = getWorldCoords(HANDLE_LOCAL.x, HANDLE_LOCAL.y, bow);
+          nockX = handleWorld.x;
+          nockY = handleWorld.y;
+        }
+
+        // --- 3) Draw the lines (strings) ---
+        ctx.save();
+        ctx.strokeStyle = "Black"; // or "#1919e6", or any color you like
+        ctx.lineWidth = 1.5;
+
+        // String from arrow nock to top tip
+        ctx.beginPath();
+        ctx.moveTo(nockX, nockY);
+        ctx.lineTo(topTipWorld.x, topTipWorld.y);
+        ctx.stroke();
+
+        // String from arrow nock to bottom tip
+        ctx.beginPath();
+        ctx.moveTo(nockX, nockY);
+        ctx.lineTo(bottomTipWorld.x, bottomTipWorld.y);
+        ctx.stroke();
+
+        ctx.restore();
+      }
+
+      function drawArrow(ctx, arr) {
+        ctx.save();
+        ctx.translate(arr.x, arr.y);
+        let angle;
+        if (arr.frozenAngle != null) {
+          angle = arr.frozenAngle;
+        } else if (arr.active) {
+          angle = Math.atan2(arr.vy, arr.vx);
+        } else {
+          angle = arr.pendingAngle || 0;
+        }
+
+        ctx.rotate(angle);
+        ctx.scale(arrowScale, arrowScale);
+        ctx.drawImage(arrowImage, -arrowImage.width / 2, -arrowImage.height / 2);
+        ctx.restore();
+      }
+
+      const upSVG = `
+      <svg width="20" height="20" style="vertical-align:middle">
+        <line x1="10" y1="18" x2="10" y2="2" stroke="black" stroke-width="2"/>
+        <polygon points="10,2 6,7 14,7" fill="black"/>
+      </svg>`;
+
+      // ===== Main Draw Function =====
+      let drawDt60 = 1;
+      function draw(delta, dt60) {
+        drawDt60 = dt60;
+        // 1) clear the screen
+        ctx.clearRect(0,0,canvas.width,canvas.height);R5.bg(ctx,canvas.width,canvas.height);
+
+        // 2) enter world-space
+        ctx.save();
+        ctx.translate(-cameraX, -cameraY);
+
+        // — draw your cached background (clouds + ground) first —
+        
+
+        flyingArrows.forEach((a) => {
+          if (a.hasHitBird) drawArrow(ctx, a);
+        });
+        deadArrows = deadArrows.filter((a) => {
+          const elapsed = performance.now() - a.deathTime;
+          if (elapsed < 5000) {
+            // not yet fading
+            drawArrow(ctx, a);
+            return true;
+          } else if (elapsed < 7000) {
+            // fading from 5s to 7s
+            const alpha = 1 - (elapsed - 5000) / 2000;
+            ctx.save();
+            ctx.globalAlpha = alpha;
+            drawArrow(ctx, a);
+            ctx.restore();
+            return true;
+          }
+          // >11.5s: drop from array
+          return false;
+        });
+        // — draw your birds (as you already have it) —
+
+        // 5) draw + fade dead birds, remove when fully faded
+        for (let i = birds.length - 1; i >= 0; i--) {
+          const b = birds[i];
+          let alpha = 1;
+
+          if (b.isDead) {
+            const elapsed = performance.now() - b.deathTime;
+            if (elapsed < 5000) {
+              alpha = 1; // still fully visible
+            } else if (elapsed < 7000) {
+              alpha = 1 - (elapsed - 5000) / 2000; // fading
+            } else {
+              // fully faded → remove from array
+              birds.splice(i, 1);
+              continue;
+            }
+          }
+
+          ctx.save();
+          ctx.globalAlpha = alpha;
+          ctx.translate(b.x, b.y);
+
+          // ─── Goose (animated sprite‐sheet) ─────────────────────
+          if (b.type === "Goose") {
+            const sheet = b.dir > 0 ? gooseSheetRight : gooseSheetLeft;
+            const frame = b.isFlapping ? b.flapFrameIndex : GOOSE_DEFAULT_FRAME;
+            const sx = frame * gooseFrameWidth;
+            const sw = gooseFrameWidth;
+            const sh = gooseFrameHeight;
+            const dw = sw * b.scale;
+            const dh = sh * b.scale;
+
+            ctx.drawImage(
+              sheet,
+              sx,
+              0, // source x, y
+              sw,
+              sh, // source width, height
+              -dw / 2,
+              -dh / 2, // dest x, y (centered)
+              dw,
+              dh, // dest width, height
+            );
+          } else if (b.type === "Starling") {
+            const sheet = b.dir > 0 ? starlingSheetRight : starlingSheetLeft;
+            const frame = b.isFlapping ? b.flapFrameIndex : STARLING_DEFAULT_FRAME;
+            const sx = frame * starlingFrameWidth;
+            const sw = starlingFrameWidth;
+            const sh = starlingFrameHeight;
+            const dw = sw * b.scale;
+            const dh = sh * b.scale;
+
+            ctx.drawImage(
+              sheet,
+              sx,
+              0, // source x,y
+              sw,
+              sh, // source w,h
+              -dw / 2,
+              -dh / 2, // dest x,y (centered)
+              dw,
+              dh, // dest w,h
+            );
+          } else {
+            // ─── Static birds ───────────────────────────────────────
+            let img;
+            switch (b.type) {
+              case "Heron":
+                img = b.dir > 0 ? heronImageRight : heronImageLeft;
+                break;
+              case "Eagle":
+                img = b.dir > 0 ? eagleImageRight : eagleImageLeft;
+                break;
+            }
+            if (img) {
+              const dw = img.naturalWidth * b.scale;
+              const dh = img.naturalHeight * b.scale;
+              ctx.drawImage(img, -dw / 2, -dh / 2, dw, dh);
+            }
+          }
+
+          ctx.restore();
+        }
+
+        //Testing Red Line
+
+        // birds.forEach((b) => {
+        //   const { start, end } = getBirdLine(b);
+        //   ctx.strokeStyle = "red";
+        //   ctx.beginPath();
+        //   ctx.moveTo(start.x, start.y);
+        //   ctx.lineTo(end.x, end.y);
+        //   ctx.stroke();
+        // });
+
+        // 4) draw arrows that have not hit yet (in front of birds)
+        flyingArrows.forEach((a) => {
+          if (!a.hasHitBird) drawArrow(ctx, a);
+        });
+
+        // — draw the bow & current arrow on the bow —
+        if (currentBow) {
+          drawBow(ctx, currentBow.x, currentBow.y, currentBow.angle, currentBow.scale);
+          if (currentArrow && !currentArrow.active) {
+            drawBowStrings(ctx, currentBow, currentArrow);
+            drawArrow(ctx, currentArrow);
+          }
+        }
+
+        // — draw your aiming guide if you’re dragging —
+        if (isAiming && currentArrow && !currentArrow.active) {
+          ctx.strokeStyle = "black";
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(dragStart.x, dragStart.y);
+          ctx.lineTo(aimCurrent.x, aimCurrent.y);
+          ctx.stroke();
+
+          let deg = ((aimAngle + Math.PI) * 180) / Math.PI;
+          if (deg > 180) deg = 360 - deg;
+          const power = Math.min(aimDistance, maxDragDistance).toFixed(2);
+
+          ctx.fillStyle = "black";
+          ctx.font = "16px sans-serif";
+          const midX = (dragStart.x + aimCurrent.x) / 2;
+          const midY = (dragStart.y + aimCurrent.y) / 2;
+          ctx.fillText("Angle: " + deg.toFixed(2) + "°", midX + 10, midY - 10);
+          ctx.fillText("Power: " + (power / 2.5).toFixed(2), midX + 10, midY + 10);
+        }
+
+        ctx.fillStyle = "red";
+        for (let i = bloodySplatters.length - 1; i >= 0; i--) {
+          const p = bloodySplatters[i];
+          ctx.globalAlpha = p.alpha;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
+          ctx.fill();
+
+          // move more slowly (frame-rate independent)
+          p.x += p.vx * drawDt60;
+          p.y += p.vy * drawDt60;
+
+          // fade over ~1 second instead of 0.5
+          p.alpha -= delta * 1;
+
+          if (p.alpha <= 0) bloodySplatters.splice(i, 1);
+        }
+        ctx.globalAlpha = 1;
+
+        // restore to screen-space
+        ctx.restore();
+      }
+
+      function update(delta, dt60) {
+        // 1) Update arrows…
+        if (gameState === "playing") {
+          for (let i = flyingArrows.length - 1; i >= 0; i--) {
+            const arr = flyingArrows[i];
+            updateArrow(arr, dt60);
+            if (arr.scored) {
+              deadArrows.push(arr);
+              flyingArrows.splice(i, 1);
+            }
+          }
+        }
+
+        // 2) Update birds
+        birds.forEach((b) => {
+          // — if this bird is stuck to an arrow, just follow it —
+          if (b.attachedTo) {
+            const offset = b.attachedTo.offsets.find((o) => o.bird === b);
+            b.x = b.attachedTo.x - offset.dx;
+            b.y = b.attachedTo.y - offset.dy;
+            return;
+          }
+
+          // — if it’s dead but not attached, don’t flap/move —
+          if (b.isDead) return;
+
+          // …---- your existing flap & swoop logic goes here ----…
+          // e.g.:
+          if (!b.isFlapping) {
+            b.flapTimer -= delta;
+            if (b.flapTimer <= 0) {
+              b.isFlapping = true;
+              b.flapTimer = b.flapDuration;
+              b.flapFrameIndex = 0;
+            }
+          } else {
+            b.flapTimer -= delta;
+            const progress = 1 - b.flapTimer / b.flapDuration;
+
+            // pick the right constants
+            const isStarling = b.type === "Starling";
+            const frameCount = isStarling ? STARLING_FRAME_COUNT : GOOSE_FRAME_COUNT;
+            const loops = isStarling ? STARLING_LOOPS : GOOSE_LOOPS;
+            const totalLogical = frameCount * loops;
+            const lf = Math.floor(progress * totalLogical);
+            b.flapFrameIndex = lf % frameCount;
+
+            if (b.flapTimer <= 0) {
+              b.isFlapping = false;
+              b.flapTimer = b.flapInterval;
+              b.flapFrameIndex = GOOSE_DEFAULT_FRAME;
+            }
+          }
+
+          // swoop / movement & despawn:
+          const baseAngle = b.dir > 0 ? 0 : Math.PI;
+          const actualAngle = baseAngle + b.travelAngle;
+          const dx = Math.cos(actualAngle) * b.speed * delta;
+          const dy = Math.sin(actualAngle) * b.speed * delta;
+          // store for later blending
+          b.lastVx = dx;
+          b.lastVy = dy;
+          b.x += dx;
+          b.y += dy;
+          b.distSinceLastAngle += Math.hypot(dx, dy);
+          if (b.distSinceLastAngle >= 150) {
+            const deg = Math.random() * 10;
+            const sign = Math.random() < 0.5 ? -1 : +1;
+            b.travelAngle = sign * ((deg * Math.PI) / 180);
+            b.distSinceLastAngle = 0;
+          }
+          if (b.x < 150 || b.x > 850) {
+            // remove off-screen birds
+            const idx = birds.indexOf(b);
+            if (idx !== -1) birds.splice(idx, 1);
+          }
+        });
+
+        // 3) Camera, etc.
+        updateCamera();
+      }
+
+      const scoreEl = document.getElementById("score");
+      const timerEl = document.getElementById("timer");
+      const multiplierEl = document.getElementById("multiplier");
+
+      let isHeronBoost = false;
+
+      function updateScoreDisplay() {
+        scoreEl.textContent = `${score}`;
+      }
+
+      function updateTimeDisplay() {
+        timerEl.textContent = `${Math.ceil(timeRemaining)}`;
+      }
+
+      function updateMultiplierDisplay() {
+        multiplierEl.textContent = `${Math.floor(multiplier)}x`;
+        multiplierEl.classList.remove("multiplier-base", "multiplier-heron");
+
+        if (isHeronBoost) {
+          multiplierEl.classList.add("multiplier-heron");
+        } else if (multiplier <= 1) {
+          multiplierEl.classList.add("multiplier-base");
+        }
+      }
+
+      function triggerMultiplierPulse() {
+        multiplierEl.classList.remove("pulse", "shake");
+        void multiplierEl.offsetWidth;
+        multiplierEl.classList.add("pulse");
+      }
+
+      function triggerMultiplierReset() {
+        multiplier = 1;
+        isHeronBoost = false;
+        updateMultiplierDisplay();
+        multiplierEl.classList.remove("pulse", "shake");
+        void multiplierEl.offsetWidth;
+        multiplierEl.classList.add("shake");
+      }
+
+      function initGame() {
+        score = 0;
+        totalArrowsShot = 0;
+        totalHits = 0;
+        triggerMultiplierReset();
+        birdsHit = 0;
+        gameState = "playing";
+        deadArrows = [];
+        flyingArrows = [];
+        bloodySplatters = [];
+        currentBow = spawnBow();
+        currentArrow = spawnNewArrow();
+        arrowPauseTimestamp = null;
+        isAiming = false;
+        timeRemaining = 60;
+        lastTimestamp = performance.now();
+        birds = [];
+        lastBirdSpawnTime = performance.now();
+        requestAnimationFrame(loop);
+      }
+
+      function loop(timestamp) {
+        const delta = (timestamp - lastTimestamp) / 1000;
+        const dt60 = Math.min(delta * 60, 3);
+        lastTimestamp = timestamp;
+
+        if (gameState === "playing") {
+          timeRemaining = Math.max(0, timeRemaining - delta);
+          if (timeRemaining === 0) {
+            gameState = "gameover";
+            reportGameOver(Math.ceil(score));
+            return;
+          }
+        }
+
+        // Progressive difficulty: spawn birds faster as time passes
+        const elapsed = 60 - timeRemaining;
+        birdSpawnInterval = Math.max(400, 1000 - elapsed * 10);
+
+        if (gameState === "playing" && timestamp - lastBirdSpawnTime >= birdSpawnInterval) {
+          spawnBird();
+          lastBirdSpawnTime = timestamp;
+        }
+
+        updateScoreDisplay();
+        updateTimeDisplay();
+
+        update(delta, dt60);
+        draw(delta, dt60);
+        requestAnimationFrame(loop);
+      }
+
+      // document.addEventListener("keydown", (e) => {
+      //   // If 'S' is pressed and the overlay is still showing, start the game
+      //   if (e.key.toLowerCase() === "s" && startOverlay.style.display !== "none") {
+      //     startOverlay.style.display = "none";
+      //     document.getElementById("ui-bar").style.opacity = 1;
+      //     initGame();
+      //     gameReady();
+
+      //     // Prime sounds for mobile compatibility (optional)
+      //     [fireSound].forEach((aud) => {
+      //       const origVol = aud.volume;
+      //       aud.volume = 0.0001;
+      //       aud.currentTime = 0;
+      //       aud
+      //         .play()
+      //         .then(() => {
+      //           aud.pause();
+      //           aud.volume = origVol;
+      //         })
+      //         .catch(() => {
+      //           aud.volume = origVol;
+      //         });
+      //     });
+      //   }
+      // });
+
+      // start it:
+
+      // AUTO-START: Skip start screen and begin game immediately
+      (function autoStart() {
+        function tryStart() {
+          if (imagesLoaded >= totalImages) {
+            // Hide overlay and show UI
+            const overlay = document.getElementById("startOverlay");
+            if (overlay) overlay.style.display = "none";
+            document.getElementById("ui-bar").style.opacity = 1;
+
+            // Start the game
+            initGame();
+            gameReady();
+
+            // Prime sounds
+            [fireSound].forEach((aud) => {
+              const origVol = aud.volume;
+              aud.volume = 0.0001;
+              aud.currentTime = 0;
+              aud.play().then(() => {
+                aud.pause();
+                aud.volume = origVol;
+              }).catch(() => {
+                aud.volume = origVol;
+              });
+            });
+          } else {
+            setTimeout(tryStart, 100);
+          }
+        }
+        setTimeout(tryStart, 100);
+      })();
+    </script>
+  </body>
+</html>
